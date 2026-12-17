@@ -1,0 +1,44 @@
+.\" SPDX-License-Identifier: Unlicense
+.TH DELINEATECL-FETCH 1 "December 2026" "delineatecl 0.1.0" "User Commands"
+.SH NAME
+delineatecl-fetch \- download and convert the Delineate-Anything models
+.SH SYNOPSIS
+.B delineatecl\-fetch
+[\fB\-d\fR \fIDIR\fR] [\fB\-\-from\fR \fIDIR\fR] [\fB\-\-check\fR]
+[\fIMODEL\fR...]
+.SH DESCRIPTION
+Downloads the checkpoints of the
+.I MODEL
+names given
+.RB ( small ,
+.BR large ,
+.BR large_v2 ;
+default all three) from the Delineate-Anything repository on Hugging Face,
+and converts them with
+.BR yolocl\-export (1)
+for a 512 x 512 input into
+.BR DelineateAnything\-S.yolocl ,
+.B DelineateAnything.yolocl
+and
+.BR DelineateAnythingv2.yolocl ,
+which
+.BR delineatecl (1)
+finds by name.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-dest " " \fIDIR\fR
+Where the models go (default
+.BR ~/.local/share/delineatecl/models ).
+.TP
+.BI \-\-from " DIR"
+Take the
+.B .pt
+files from
+.I DIR
+instead of downloading them.
+.TP
+.B \-\-check
+Compare each converted model with PyTorch.
+.SH SEE ALSO
+.BR delineatecl (1),
+.BR yolocl\-export (1)

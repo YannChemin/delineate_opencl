@@ -1,0 +1,49 @@
+Source: delineatecl
+Section: science
+Priority: optional
+Maintainer: Yann Chemin <MAINTAINER_EMAIL>
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               libgdal-dev,
+               libyolocl-dev (>= 0.1.0),
+               pkgconf
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: libdelineatecl0
+Section: libs
+Architecture: any
+Multi-Arch: same
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: intel-opencl-icd | mesa-opencl-icd | pocl-opencl-icd | opencl-icd
+Description: field delineation with Delineate-Anything on OpenCL - library
+ libdelineatecl delineates agricultural fields in georeferenced images with
+ the Delineate-Anything instance segmentation models (YOLO11-seg), run by
+ libyolocl on any OpenCL 1.2 device. It ports the reference pipeline: tiling
+ and normalisation, field composition and merging across tiles, land-cover
+ clipping and filtering, polygonisation, merging of cut fields and
+ topology-preserving simplification, writing GeoPackages.
+ .
+ This package contains the shared library.
+
+Package: libdelineatecl-dev
+Section: libdevel
+Architecture: any
+Multi-Arch: same
+Depends: libdelineatecl0 (= ${binary:Version}), ${misc:Depends}
+Description: field delineation with Delineate-Anything on OpenCL - development files
+ libdelineatecl delineates agricultural fields in georeferenced images with
+ the Delineate-Anything models on any OpenCL 1.2 device.
+ .
+ This package contains the header and the pkg-config file.
+
+Package: delineatecl
+Section: science
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, curl | wget
+Recommends: yolocl-export
+Description: field delineation with Delineate-Anything on OpenCL - command-line tool
+ delineatecl delineates agricultural fields in GDAL rasters (a mosaic of
+ files or a directory) with the Delineate-Anything models on an OpenCL
+ device, and writes them to a GeoPackage with a simplified copy.
+ delineatecl-fetch downloads and converts the models.

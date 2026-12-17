@@ -1,0 +1,3 @@
+usr/include/delineatecl.h
+usr/lib/*/libdelineatecl.so
+usr/lib/*/pkgconfig/delineatecl.pc

@@ -1,0 +1,7 @@
+delineatecl (0.1.0) unstable; urgency=medium
+
+  * Initial release: Delineate-Anything field delineation on OpenCL through
+    libyolocl, with land-cover masks, model ensembles, merging of fields cut
+    by regions and simplification.
+
+ -- Yann Chemin <MAINTAINER_EMAIL>  Wed, 16 Dec 2026 23:32:49 +0100

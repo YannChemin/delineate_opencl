@@ -1,0 +1,30 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: delineatecl
+Source: local
+
+Files: *
+Copyright: Yann Chemin
+License: AGPL-3.0-only
+ A port of Delineate-Anything (https://github.com/Lavreniuk/Delineate-Anything,
+ Mykola Lavreniuk and others), which is under the same licence.
+ .
+ This program is free software: you can redistribute it and/or modify it
+ under the terms of the GNU Affero General Public License as published by the
+ Free Software Foundation, version 3.
+ .
+ The full text is in the file LICENSE.
+
+Files: src/cvport.c src/cvport.h
+Copyright: Intel Corporation, Willow Garage Inc., Itseez Inc., OpenCV
+ Foundation and other OpenCV contributors
+License: Apache-2.0
+ Ports of OpenCV's bicubic resize, rectangular erosion, outer contour
+ tracing, polygon filling and approxPolyDP.
+ .
+ On Debian systems, the full text of the Apache License 2.0 is in
+ /usr/share/common-licenses/Apache-2.0.
+
+Files: src/util.c tools/delineatecl-fetch tests/* debian/*
+Copyright: none (public domain dedication)
+License: Unlicense
+ This is free and unencumbered software released into the public domain.

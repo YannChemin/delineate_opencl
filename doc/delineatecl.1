@@ -1,0 +1,221 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.TH DELINEATECL 1 "December 2026" "delineatecl 0.1.0" "User Commands"
+.SH NAME
+delineatecl \- delineate agricultural fields with Delineate-Anything on an OpenCL device
+.SH SYNOPSIS
+.B delineatecl
+[\fIoptions\fR]
+.B \-o
+.I OUTPUT.gpkg
+.IR INPUT ...
+.br
+.B delineatecl
+.B \-\-simplify\-only
+.I SRC.gpkg
+[\fB\-\-scale\fR \fIN\fR]
+.B \-o
+.I OUTPUT.gpkg
+.br
+.B delineatecl \-\-list\-devices
+.br
+.B delineatecl \-\-list\-options
+.SH DESCRIPTION
+.B delineatecl
+finds the agricultural fields in georeferenced RGB images with the
+Delineate-Anything instance segmentation models and writes them as polygons
+to a GeoPackage. The network runs on an OpenCL device through libyolocl (an
+integrated, discrete or external GPU, or the CPU through PoCL); the rest of
+the pipeline is a port of the reference implementation, and gives the same
+fields for the same detections.
+.PP
+Each
+.I INPUT
+is a GDAL raster or a directory, from which every
+.B .tif
+and
+.B .tiff
+file is taken. All inputs must share their coordinate system, pixel size
+and data type, and be north-up. Together they form one mosaic, processed
+in regions of up to 24576 pixels a side, sized from the free memory. Each
+region is cut into overlapping 512 x 512 tiles (256 image pixels upsampled
+to 512 for pixels under 4 m, 512 otherwise); the fields of all tiles are
+composed, merged across tile edges, cleaned by a 3 x 3 opening and turned
+into polygons. Fields cut by region edges are merged at the end.
+.PP
+The images are normalised to 8 bits from the 1st and 99th percentiles of
+their positive values (8-bit images are used as they are), unless
+.B \-O min=
+and
+.B \-O max=
+are given.
+.SH OUTPUT
+.I OUTPUT.gpkg
+holds the layer
+.B fields
+(polygons) with the fields
+.B id
+(unique),
+.B bg
+(true for background land cover from the mask) and
+.B area
+(square metres, on EPSG:6933).
+Its metadata
+.B VERTEX_STEP_X
+and
+.B VERTEX_STEP_Y
+give the vertex lattice.
+.I OUTPUT.simp.gpkg
+holds the same fields simplified (multipolygons, shared boundaries kept
+shared), with
+.B SIMPLIFICATION_EPSILON
+in its metadata.
+.SH OPTIONS
+.SS Model and device
+.TP
+.BR \-m ", " \-\-model " " \fINAME\fR|\fIFILE\fR
+.BR small ,
+.B large
+or
+.B large_v2
+(default), or a
+.B .yolocl
+file. Repeat for an ensemble: the detections of all models are pooled.
+.TP
+.BR \-d ", " \-\-device " " \fISPEC\fR
+OpenCL device, as
+.IR P : D
+or a substring of its name (default
+.B $YOLOCL_DEVICE
+or the first GPU).
+.TP
+.BR \-p ", " \-\-profile " " \fBauto\fR|\fBcpu\fR|\fBigpu\fR|\fBdgpu\fR|\fBegpu\fR
+Device profile: kernels, work-group sizes and buffer strategy. The default
+detects it from the device (unified memory, device type); with
+.B \-v
+the choice and its reason are printed. A forced profile that the device
+cannot run is an error.
+.TP
+.B \-\-list\-devices
+List the OpenCL devices with their detected profile.
+.SS Data
+.TP
+.BI \-\-mask " FILE"
+Land cover raster (LCLU classes 0 to
+.BR range ).
+It is warped to the mosaic grid (nearest neighbour). Fields lose their
+pixels in
+.BR clip_classes ,
+fields mostly in
+.B filter_classes
+are dropped, and
+.B background_classes_from_mask
+become background fields.
+.TP
+.BR \-b ", " \-\-bands " " \fIR\fR,\fIG\fR,\fIB\fR
+Bands used as red, green and blue (default 3,2,1).
+.TP
+.BR \-s ", " \-\-super\-resolution " " \fIN\fR
+Image scale 1, 2 or 4; default 2 for pixels under 4 m, else 1.
+.TP
+.B \-\-vrt
+Mosaic all inputs into one virtual raster first.
+.SS Detection
+.TP
+.BR \-c ", " \-\-conf " " \fIX\fR
+Minimal detection confidence (default 0.15).
+.TP
+.BI \-\-iou " X"
+Non-maximum suppression IoU (default 0.7).
+.TP
+.BR \-O ", " \-\-set " " \fIKEY\fR=\fIVALUE\fR
+Any setting of the reference configuration, by its key; lists are written
+.B 1,10,11
+and
+.B null
+clears a value. See
+.BR \-\-list\-options .
+.TP
+.B \-\-list\-options
+Print every key with its current value.
+.SS Output and run
+.TP
+.BR \-o ", " \-\-output " " \fIFILE\fR
+Output GeoPackage (required).
+.TP
+.B \-\-overwrite
+Replace an existing output.
+.TP
+.B \-\-no\-simplify
+Do not write
+.IR OUTPUT.simp.gpkg .
+.TP
+.BI \-\-simplify\-only " SRC"
+Simplify an existing delineation
+.I SRC
+into
+.IR OUTPUT ;
+.B \-\-scale
+gives the super-resolution
+.I SRC
+was made with (default 2).
+.TP
+.BI \-\-temp " DIR"
+Temporary files (default: next to the output).
+.TP
+.B \-\-keep\-temp
+Keep them; the warped mask is then reused by the next run.
+.TP
+.BR \-t ", " \-\-threads " " \fIN\fR
+Worker threads (default: all CPUs).
+.TP
+.BR \-v ", " \-\-verbose
+Messages; twice for the time of each stage and of each network kernel.
+.TP
+.BR \-q ", " \-\-quiet
+No progress line.
+.SH ENVIRONMENT
+.TP
+.B DELINEATECL_MODEL_PATH
+Directory searched first for the models by name; then
+.B ~/.local/share/delineatecl/models
+and
+.BR /usr/share/delineatecl/models .
+.TP
+.B YOLOCL_DEVICE
+Default OpenCL device.
+.TP
+.B DELINEATECL_PROFILE
+Print the time of each stage and the per-kernel times, bandwidth and
+GFLOP/s of the network (as
+.BR \-vv ).
+.TP
+.B METAMONITOR_SPOOL
+Progress goes to a MetaMonitor slot
+.RB ( delineatecl\- \fIpid\fR)
+in this directory, else in
+.BR $XDG_RUNTIME_DIR/metamonitor/slots ;
+.B DELINEATECL_NO_METAMONITOR
+turns it off.
+.SH EXAMPLES
+.nf
+delineatecl\-fetch large_v2
+delineatecl \-v \-\-mask lclu.tif \-o fields.gpkg scenes/
+delineatecl \-m small \-m large_v2 \-O merge_iou=0.75 \-o f.gpkg a.tif b.tif
+.fi
+.SH DIFFERENCES FROM THE REFERENCE
+The ids of merged fields continue after every existing id, so they are
+unique (the reference can repeat one, and its simplification then dissolves
+two unrelated fields together).
+.B bg
+is a boolean column, and is kept on dissolved fields.
+Coordinates are read in traditional GIS axis order. Outputs are not
+replaced unless
+.B \-\-overwrite
+is given.
+.SH SEE ALSO
+.BR delineatecl\-fetch (1),
+.BR yolocl (1),
+.BR yolocl\-export (1)
+.SH LICENSE
+AGPL-3.0, as Delineate-Anything; the OpenCV ports in the library are
+Apache-2.0.

@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: delineatecl
+Description: Agricultural field delineation with Delineate-Anything on OpenCL
+Version: @PROJECT_VERSION@
+Requires.private: yolocl gdal
+Libs: -L${libdir} -ldelineatecl
+Cflags: -I${includedir}

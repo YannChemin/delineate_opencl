@@ -1,0 +1,78 @@
+#!/bin/sh
+# MODULE:     delineatecl-fetch
+# AUTHOR(S):  Yann Chemin
+# PURPOSE:    Download the Delineate-Anything checkpoints (or take local
+#             .pt files) and convert them with yolocl-export into the
+#             .yolocl models that delineatecl finds by name.
+#
+# SPDX-License-Identifier: Unlicense
+set -eu
+
+REPO_URL=https://huggingface.co/MykolaL/DelineateAnything/resolve/main
+DEST=${XDG_DATA_HOME:-$HOME/.local/share}/delineatecl/models
+FROM=
+CHECK=
+
+usage() {
+    cat <<EOF
+Usage: delineatecl-fetch [-d DIR] [--from DIR] [--check] [MODEL...]
+Download and convert the Delineate-Anything models for delineatecl.
+MODEL is small, large or large_v2 (default: all three).
+
+  -d, --dest DIR   where the .yolocl files go (default $DEST)
+  --from DIR       take DelineateAnything*.pt from DIR instead of downloading
+  --check          compare each converted model with PyTorch (yolocl-export
+                   --check)
+
+Downloads come from $REPO_URL.
+The conversion needs yolocl-export, PyTorch and the Ultralytics sources
+(\$ULTRALYTICS_PATH).
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+    -d | --dest) DEST=$2; shift 2 ;;
+    --from) FROM=$2; shift 2 ;;
+    --check) CHECK=--check; shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *) break ;;
+    esac
+done
+[ $# -gt 0 ] || set -- small large large_v2
+
+EXPORT=$(command -v yolocl-export || true)
+if [ -z "$EXPORT" ]; then
+    echo "delineatecl-fetch: yolocl-export not found (package yolocl-export)" >&2
+    exit 1
+fi
+mkdir -p "$DEST"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+for m in "$@"; do
+    case $m in
+    small) stem=DelineateAnything-S ;;
+    large) stem=DelineateAnything ;;
+    large_v2) stem=DelineateAnythingv2 ;;
+    *) echo "delineatecl-fetch: unknown model $m (small, large, large_v2)" >&2
+       exit 2 ;;
+    esac
+    if [ -n "$FROM" ]; then
+        pt=$FROM/$stem.pt
+        [ -r "$pt" ] || { echo "delineatecl-fetch: no $pt" >&2; exit 1; }
+    else
+        pt=$WORK/$stem.pt
+        echo "Downloading $stem.pt..."
+        if command -v curl >/dev/null; then
+            curl -fL --retry 3 -o "$pt" "$REPO_URL/$stem.pt?download=true"
+        else
+            wget -O "$pt" "$REPO_URL/$stem.pt?download=true"
+        fi
+    fi
+    echo "Converting $stem..."
+    # The command line pins the input size the delineation uses (512).
+    "$EXPORT" $CHECK --imgsz 512 -o "$DEST/$stem.yolocl" "$pt"
+    echo "$m: $DEST/$stem.yolocl"
+done
