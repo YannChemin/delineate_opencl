@@ -1,7 +1,7 @@
 Source: delineatecl
 Section: science
 Priority: optional
-Maintainer: Yann Chemin <MAINTAINER_EMAIL>
+Maintainer: Yann Chemin <dr.yann.chemin@gmail.com>
 Build-Depends: debhelper-compat (= 13),
                cmake,
                dh-python,

@@ -20,7 +20,7 @@ delineatecl (0.2.0) unstable; urgency=medium
   * autopkgtest: command, selftest, Python module and a C program built
     against libdelineatecl-dev, on the CPU through PoCL.
 
- -- Yann Chemin <MAINTAINER_EMAIL>  Fri, 18 Dec 2026 12:00:00 +0100
+ -- Yann Chemin <dr.yann.chemin@gmail.com>  Fri, 18 Dec 2026 12:00:00 +0100
 
 delineatecl (0.1.0) unstable; urgency=medium
 
@@ -28,4 +28,4 @@ delineatecl (0.1.0) unstable; urgency=medium
     libyolocl, with land-cover masks, model ensembles, merging of fields cut
     by regions and simplification.
 
- -- Yann Chemin <MAINTAINER_EMAIL>  Wed, 16 Dec 2026 23:32:49 +0100
+ -- Yann Chemin <dr.yann.chemin@gmail.com>  Wed, 16 Dec 2026 23:32:49 +0100
