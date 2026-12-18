@@ -5,12 +5,16 @@ tile.tif       384 x 384 pixels, 3 bands (8-bit RGB), 10 m, UTM zone 36N
                data/images/Sample/part_1.tif of Delineate-Anything
                (https://github.com/Lavreniuk/Delineate-Anything, AGPL-3.0),
                DEFLATE-compressed.
-expected.gpkg  layer "fields": the 39 fields that delineatecl 0.2.0 finds in
-               tile.tif with the small model (DelineateAnything-S), default
-               settings, no mask, before simplification. Made with:
-               delineatecl -m small --no-simplify -o expected.gpkg tile.tif
+expected-MODEL.gpkg
+               layer "fields": the fields that delineatecl 0.2.0 finds in
+               tile.tif with each model, default settings, no mask, before
+               simplification: small (DelineateAnything-S) 39 fields, large
+               (DelineateAnything) 33, large_v2 (DelineateAnythingv2) 46.
+               Made with:
+               delineatecl -m MODEL --no-simplify -o expected-MODEL.gpkg tile.tif
 
-The selftest runs the same delineation on the device at hand and passes when
+The selftest runs the same delineation with the chosen model (-m, default
+small) on the device at hand and passes when
 90 % of the expected fields are found again at IoU >= 0.9 and the counts
 agree within 10 %, and when the in-memory API gives the same fields as the
 file. The network runs in FP32: another device gives slightly different

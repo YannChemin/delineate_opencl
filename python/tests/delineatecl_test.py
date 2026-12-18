@@ -11,7 +11,7 @@ SPDX-License-Identifier: Unlicense
 
 Environment:
   DELINEATECL_LIBRARY       the library to test (e.g. build/libdelineatecl.so.0)
-  DELINEATECL_SELFTEST_DIR  tile.tif and expected.gpkg (default
+  DELINEATECL_SELFTEST_DIR  tile.tif and expected-*.gpkg (default
                             data/selftest of the source tree)
   DELINEATECL_MODEL_PATH    folder with DelineateAnything-S.yolocl
   YOLOCL_DEVICE             the OpenCL device

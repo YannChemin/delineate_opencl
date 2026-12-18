@@ -82,7 +82,13 @@ with
 (default
 .BR small ),
 from its file and from memory, and compare the fields with the expected
-ones: 90 % of them must be found again at an IoU of 0.9 or more, and the
+ones of that model (references are shipped for
+.BR small ,
+.B large
+and
+.BR large_v2 ;
+a model given by path is only checked for the file and memory runs giving
+the same fields): 90 % of them must be found again at an IoU of 0.9 or more, and the
 counts must agree within 10 % (another device computes slightly different
 scores, so a field near the confidence threshold may come or go). The
 in-memory run must give the same fields as the file run. Exit status 0 when

@@ -3,9 +3,12 @@
  * AUTHOR(S):  Yann Chemin
  * PURPOSE:    delineatecl selftest: delineate the shipped tile, from its
  *             file and from memory, and compare the fields with the
- *             expected ones. The network runs in FP32 on any device, so a
- *             few detections near the confidence threshold may differ: the
- *             comparison matches fields by IoU and tolerates that.
+ *             expected ones of that model (expected-MODEL.gpkg). The
+ *             network runs in FP32 on any device, so a few detections near
+ *             the confidence threshold may differ: the comparison matches
+ *             fields by IoU and tolerates that. A model without a reference
+ *             (one given by path) is only checked for file and memory runs
+ *             giving the same fields.
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -88,10 +91,30 @@ static int geoms_read(const char *path, geoms *s)
     return s->g && s->env ? 0 : -1;
 }
 
+/* Area of the polygon parts of g: the intersection of two fields that touch
+ * is a line, or a collection mixing lines and polygons. */
+static double surface_area(OGRGeometryH g)
+{
+    switch (wkbFlatten(OGR_G_GetGeometryType(g))) {
+    case wkbPolygon:
+    case wkbMultiPolygon:
+        return OGR_G_Area(g);
+    case wkbGeometryCollection: {
+        double a = 0;
+
+        for (int k = 0; k < OGR_G_GetGeometryCount(g); k++)
+            a += surface_area(OGR_G_GetGeometryRef(g, k));
+        return a;
+    }
+    default:
+        return 0;
+    }
+}
+
 static double iou(OGRGeometryH a, OGRGeometryH b)
 {
     OGRGeometryH i = OGR_G_Intersection(a, b);
-    const double ai = i ? OGR_G_Area(i) : 0;
+    const double ai = i ? surface_area(i) : 0;
     const double u = OGR_G_Area(a) + OGR_G_Area(b) - ai;
 
     if (i)
@@ -149,8 +172,9 @@ static void usage(FILE *f)
                "MODEL] [--data DIR] [-v]\n"
                "Delineate the shipped tile with MODEL (default small) and "
                "compare the fields\n"
-               "with the expected ones. Exit status 0 passed, 1 failed, 77 "
-               "skipped (no model).\n");
+               "with the expected ones of that model (small, large or "
+               "large_v2). Exit status\n"
+               "0 passed, 1 failed, 77 skipped (no model).\n");
 }
 
 int cmd_selftest(int argc, char **argv)
@@ -165,7 +189,7 @@ int cmd_selftest(int argc, char **argv)
     char *path, *wkt = NULL;
     unsigned char *buf = NULL;
     geoms exp = {0}, got = {0};
-    int rc = 1, matched, bands, rows, cols, have_tmp = 0;
+    int rc = 1, matched, bands, rows, cols, have_tmp = 0, have_ref;
     long long nfile;
     double share, gt[6], area_file = 0, area_mem = 0;
     const delineatecl_run_info *ri;
@@ -198,14 +222,15 @@ int cmd_selftest(int argc, char **argv)
      * .aux.xml side files next to them. */
     CPLSetConfigOption("GDAL_PAM_ENABLED", "NO");
     snprintf(tile, sizeof(tile), "%s/tile.tif", dir);
-    snprintf(expected, sizeof(expected), "%s/expected.gpkg", dir);
-    if (access(tile, R_OK) != 0 || access(expected, R_OK) != 0) {
-        fprintf(stderr,
-                "delineatecl selftest: no tile.tif and expected.gpkg "
-                "in %s\n",
-                dir);
+    if (access(tile, R_OK) != 0) {
+        fprintf(stderr, "delineatecl selftest: no tile.tif in %s\n", dir);
         return 1;
     }
+    /* References exist for the named models only; a model given by path
+     * has none. */
+    snprintf(expected, sizeof(expected), "%s/expected-%s.gpkg", dir,
+             strchr(model, '/') ? "" : model);
+    have_ref = !strchr(model, '/') && access(expected, R_OK) == 0;
     path = delineatecl_find_model(model);
     if (!path) {
         printf("SKIP: model '%s' not found; install it with "
@@ -255,16 +280,20 @@ int cmd_selftest(int argc, char **argv)
     ri = delineatecl_ctx_last_run(ctx);
     nfile = ri->fields;
     area_file = ri->area_m2;
-    if (geoms_read(expected, &exp) < 0 || geoms_read(out, &got) < 0) {
-        printf("FAIL: cannot read %s or %s\n", expected, out);
-        goto done;
-    }
-    share = matched_share(&exp, &got, &matched);
-    {
-        const int tol = (int)fmax(2, ceil(0.1 * exp.n));
-        const int ok =
-            share >= MATCH_SHARE && llabs((long long)got.n - exp.n) <= tol;
+    if (!have_ref)
+        printf("ok: file: %lld fields, %lld simplified, %.2f s (no reference "
+               "for model %s: not compared)\n",
+               nfile, ri->simplified_fields, ri->t_total, model);
+    else {
+        int tol, ok;
 
+        if (geoms_read(expected, &exp) < 0 || geoms_read(out, &got) < 0) {
+            printf("FAIL: cannot read %s or %s\n", expected, out);
+            goto done;
+        }
+        share = matched_share(&exp, &got, &matched);
+        tol = (int)fmax(2, ceil(0.1 * exp.n));
+        ok = share >= MATCH_SHARE && llabs((long long)got.n - exp.n) <= tol;
         printf("%s: file: %d fields (expected %d), %d matched at IoU >= %.2f "
                "(%.0f %%), %lld simplified, %.2f s\n",
                ok ? "ok" : "FAIL", got.n, exp.n, matched, MATCH_IOU,

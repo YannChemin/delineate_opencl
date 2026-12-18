@@ -101,7 +101,9 @@ if(DELINEATECL_INSTALL_MANPAGES)
           DESTINATION ${CMAKE_INSTALL_MANDIR}/man3)
 endif()
 install(DIRECTORY DESTINATION ${CMAKE_INSTALL_DATADIR}/delineatecl/models)
-install(FILES data/selftest/tile.tif data/selftest/expected.gpkg
+install(FILES data/selftest/tile.tif data/selftest/expected-small.gpkg
+              data/selftest/expected-large.gpkg
+              data/selftest/expected-large_v2.gpkg
         DESTINATION ${CMAKE_INSTALL_DATADIR}/delineatecl/selftest)
 
 if(DELINEATECL_BUILD_TESTS)

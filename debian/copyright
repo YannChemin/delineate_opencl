@@ -19,7 +19,7 @@ Files: data/selftest/*
 Copyright: 2025 Mykola Lavreniuk and the Delineate-Anything contributors
 License: AGPL-3.0-only
 Comment: tile.tif is cut from data/images/Sample/part_1.tif of
- Delineate-Anything; expected.gpkg holds the fields delineated in it.
+ Delineate-Anything; expected-*.gpkg hold the fields delineated in it.
 
 Files: src/cvport.c src/cvport.h
 Copyright: Intel Corporation, Willow Garage Inc., Itseez Inc., OpenCV
