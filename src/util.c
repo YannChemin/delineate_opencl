@@ -10,6 +10,7 @@
 
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,8 +18,6 @@
 #include <unistd.h>
 
 #include "internal.h"
-
-int g_verbose = 0;
 
 void set_err(char *err, size_t errlen, const char *fmt, ...)
 {
@@ -31,17 +30,63 @@ void set_err(char *err, size_t errlen, const char *fmt, ...)
     va_end(ap);
 }
 
-void msg(int level, const char *fmt, ...)
+void msg(const logger *lg, int level, const char *fmt, ...)
 {
     va_list ap;
+    char line[2048];
 
-    if (g_verbose < level)
+    if (!lg || lg->verbose < level)
         return;
-    fputs("delineatecl: ", stderr);
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    if (lg->fn)
+        lg->fn(lg->user, level, line);
+    else /* One write per message, so that threads do not interleave. */
+        fprintf(stderr, "delineatecl: %s\n", line);
+}
+
+void prof(const logger *lg, const char *fmt, ...)
+{
+    va_list ap;
+    char line[2048];
+
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (lg->fn)
+        lg->fn(lg->user, 2, line);
+    else
+        fprintf(stderr, "delineatecl: %s\n", line);
+}
+
+FILE *log_stream_begin(const logger *lg, log_stream *ls)
+{
+    memset(ls, 0, sizeof(*ls));
+    if (!lg->fn)
+        return stderr;
+    ls->f = open_memstream(&ls->buf, &ls->len);
+    return ls->f;
+}
+
+void log_stream_end(const logger *lg, log_stream *ls, int level)
+{
+    char *p, *nl;
+
+    if (!ls->f)
+        return;
+    fclose(ls->f);
+    for (p = ls->buf; p && *p; p = nl + 1) {
+        nl = strchr(p, '\n');
+        if (nl)
+            *nl = 0;
+        if (*p)
+            lg->fn(lg->user, level, p);
+        if (!nl)
+            break;
+    }
+    free(ls->buf);
+    memset(ls, 0, sizeof(*ls));
 }
 
 double now_s(void)
@@ -254,16 +299,21 @@ static void mm_write(progress *pg, double frac, const char *detail,
         (void)unlink(tmp);
 }
 
-void progress_init(progress *pg, const delineatecl_options *o, const char *name)
+void progress_init(progress *pg, const delineatecl_options *o, const logger *lg,
+                   const char *name)
 {
+    /* Runs of one process share its pid: later ones get a suffix. */
+    static atomic_int serial;
     const char *d = getenv("METAMONITOR_SPOOL");
     char buf[PATH_MAX];
+    int k;
 
     memset(pg, 0, sizeof(*pg));
     pg->o = o;
+    pg->lg = lg;
     pg->span = 1;
     pg->last = -1;
-    if (getenv("DELINEATECL_NO_METAMONITOR"))
+    if ((o && !o->metamonitor) || getenv("DELINEATECL_NO_METAMONITOR"))
         return;
     if (!d) {
         const char *x = getenv("XDG_RUNTIME_DIR");
@@ -275,9 +325,15 @@ void progress_init(progress *pg, const delineatecl_options *o, const char *name)
                      (unsigned)getuid());
         d = buf;
     }
-    if (access(d, W_OK) == 0)
+    if (access(d, W_OK) != 0)
+        return;
+    k = atomic_fetch_add(&serial, 1);
+    if (k == 0)
         snprintf(pg->slot, sizeof(pg->slot), "%s/delineatecl-%ld", d,
                  (long)getpid());
+    else
+        snprintf(pg->slot, sizeof(pg->slot), "%s/delineatecl-%ld-%d", d,
+                 (long)getpid(), k);
     (void)name;
 }
 

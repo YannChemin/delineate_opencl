@@ -1,44 +1,78 @@
 .\" SPDX-License-Identifier: Unlicense
-.TH DELINEATECL-FETCH 1 "December 2026" "delineatecl 0.1.0" "User Commands"
+.TH DELINEATECL-FETCH 1 "December 2026" "delineatecl 0.2.0" "User Commands"
 .SH NAME
-delineatecl-fetch \- download and convert the Delineate-Anything models
+delineatecl-fetch \- install the Delineate-Anything models for delineatecl
 .SH SYNOPSIS
 .B delineatecl\-fetch
 [\fB\-d\fR \fIDIR\fR] [\fB\-\-from\fR \fIDIR\fR] [\fB\-\-check\fR]
-[\fIMODEL\fR...]
+[\fB\-\-no\-verify\fR] [\fIMODEL\fR...]
 .SH DESCRIPTION
-Downloads the checkpoints of the
+Installs the models named
 .I MODEL
-names given
 .RB ( small ,
 .BR large ,
 .BR large_v2 ;
-default all three) from the Delineate-Anything repository on Hugging Face,
-and converts them with
+default all three) for
+.BR delineatecl (1):
+it takes each PyTorch checkpoint
+.RB ( DelineateAnything\-S.pt ,
+.BR DelineateAnything.pt ,
+.BR DelineateAnythingv2.pt )
+from the weights folder, checks its SHA-256 against the one published on
+Hugging Face, and converts it with
 .BR yolocl\-export (1)
-for a 512 x 512 input into
-.BR DelineateAnything\-S.yolocl ,
-.B DelineateAnything.yolocl
-and
-.BR DelineateAnythingv2.yolocl ,
-which
-.BR delineatecl (1)
+for a 512 x 512 input into the
+.B .yolocl
+file of the same name, next to it, which
+.B delineatecl
 finds by name.
+.PP
+A checkpoint missing from the weights folder is downloaded once from the
+Delineate-Anything repository on Hugging Face into a
+.B .part
+file, resumed after a dropped connection (up to ten tries; running the
+command again also resumes), checked, then renamed. This is the only
+program of the package that uses the network; run it once, when installing.
+The conversion needs PyTorch and the Ultralytics sources
+.RB ( $ULTRALYTICS_PATH ),
+at that time only.
 .SH OPTIONS
 .TP
 .BR \-d ", " \-\-dest " " \fIDIR\fR
-Where the models go (default
-.BR ~/.local/share/delineatecl/models ).
+The weights folder: where the checkpoints are kept and the
+.B .yolocl
+files written (default
+.BR ~/models/delineate ).
 .TP
 .BI \-\-from " DIR"
 Take the
 .B .pt
 files from
 .I DIR
-instead of downloading them.
+and never download.
 .TP
 .B \-\-check
 Compare each converted model with PyTorch.
+.TP
+.B \-\-no\-verify
+Do not check the SHA-256 of the checkpoints.
+.SH ENVIRONMENT
+.TP
+.B DELINEATECL_OFFLINE
+When set to 1, a missing checkpoint is an error instead of a download.
+.TP
+.B DELINEATECL_FETCH_URL
+Another location of the checkpoints (default
+.BR https://huggingface.co/MykolaL/DelineateAnything/resolve/main ).
+.TP
+.B METAMONITOR_SPOOL
+Progress goes to MetaMonitor slots
+.BI delineatecl\-fetch\- MODEL
+in this folder, else in
+.BR $XDG_RUNTIME_DIR/metamonitor/slots .
+.SH LICENSE
+The Delineate-Anything weights are published under the AGPL-3.0 by their
+authors; they are not part of any package.
 .SH SEE ALSO
 .BR delineatecl (1),
 .BR yolocl\-export (1)

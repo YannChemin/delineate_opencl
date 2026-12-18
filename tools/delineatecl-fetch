@@ -1,40 +1,58 @@
 #!/bin/sh
 # MODULE:     delineatecl-fetch
 # AUTHOR(S):  Yann Chemin
-# PURPOSE:    Download the Delineate-Anything checkpoints (or take local
-#             .pt files) and convert them with yolocl-export into the
-#             .yolocl models that delineatecl finds by name.
+# PURPOSE:    Install the Delineate-Anything models for delineatecl: take the
+#             checkpoints (.pt) from the weights folder or a given folder, or
+#             download them once from Hugging Face (resumed, retried, checked
+#             against the published SHA-256), and convert them with
+#             yolocl-export into the .yolocl files that delineatecl finds by
+#             name. This is the only program of the package that uses the
+#             network. Progress goes to MetaMonitor slots
+#             delineatecl-fetch-<model> (https://github.com/YannChemin/MetaMonitor).
 #
 # SPDX-License-Identifier: Unlicense
 set -eu
 
-REPO_URL=https://huggingface.co/MykolaL/DelineateAnything/resolve/main
-DEST=${XDG_DATA_HOME:-$HOME/.local/share}/delineatecl/models
+REPO_URL=${DELINEATECL_FETCH_URL:-https://huggingface.co/MykolaL/DelineateAnything/resolve/main}
+DEST=${HOME:-/nonexistent}/models/delineate
 FROM=
 CHECK=
+VERIFY=1
+RETRIES=10
 
 usage() {
     cat <<EOF
-Usage: delineatecl-fetch [-d DIR] [--from DIR] [--check] [MODEL...]
-Download and convert the Delineate-Anything models for delineatecl.
+Usage: delineatecl-fetch [-d DIR] [--from DIR] [--check] [--no-verify] [MODEL...]
+Install the Delineate-Anything models for delineatecl.
 MODEL is small, large or large_v2 (default: all three).
 
-  -d, --dest DIR   where the .yolocl files go (default $DEST)
-  --from DIR       take DelineateAnything*.pt from DIR instead of downloading
+  -d, --dest DIR   weights folder: where the checkpoints are kept and the
+                   .yolocl files written (default $DEST)
+  --from DIR       take DelineateAnything*.pt from DIR (never download)
   --check          compare each converted model with PyTorch (yolocl-export
                    --check)
+  --no-verify      do not check the SHA-256 of the checkpoints
 
-Downloads come from $REPO_URL.
-The conversion needs yolocl-export, PyTorch and the Ultralytics sources
-(\$ULTRALYTICS_PATH).
+A checkpoint already in the weights folder is used as it is. A missing one is
+downloaded from $REPO_URL
+(resumed after a dropped connection) unless DELINEATECL_OFFLINE=1, which makes
+a missing checkpoint an error. The conversion needs yolocl-export, PyTorch and
+the Ultralytics sources (\$ULTRALYTICS_PATH), once, at install time;
+delineatecl itself never uses the network.
 EOF
+}
+
+die() {
+    echo "delineatecl-fetch: $*" >&2
+    exit 1
 }
 
 while [ $# -gt 0 ]; do
     case $1 in
-    -d | --dest) DEST=$2; shift 2 ;;
-    --from) FROM=$2; shift 2 ;;
+    -d | --dest) [ $# -ge 2 ] || die "$1 needs a folder"; DEST=$2; shift 2 ;;
+    --from) [ $# -ge 2 ] || die "$1 needs a folder"; FROM=$2; shift 2 ;;
     --check) CHECK=--check; shift ;;
+    --no-verify) VERIFY=0; shift ;;
     -h | --help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
     *) break ;;
@@ -42,37 +60,129 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || set -- small large large_v2
 
+# ---------------------------------------------------------------------------
+# MetaMonitor slot (https://github.com/YannChemin/MetaMonitor): one JSON file
+# per model, replaced atomically through a dot-prefixed temporary file. Best
+# effort: never fails the installation.
+
+SPOOL=${METAMONITOR_SPOOL:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/metamonitor/slots}
+[ -d "$SPOOL" ] && [ -w "$SPOOL" ] || SPOOL=
+
+mm() { # mm SLOT PERCENT|"" DETAIL STATE
+    [ -n "$SPOOL" ] || return 0
+    pct=
+    [ -z "$2" ] || pct="\"percent\":$2,"
+    printf '{"name":"%s",%s"detail":"%s","state":"%s","pid":%d}\n' \
+        "$1" "$pct" "$(printf '%s' "$3" | tr -d '"\\')" "$4" $$ \
+        >"$SPOOL/.$1.tmp" 2>/dev/null &&
+        mv -f "$SPOOL/.$1.tmp" "$SPOOL/$1" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# Checkpoints: Hugging Face LFS object ids (SHA-256) and sizes, from
+# https://huggingface.co/api/models/MykolaL/DelineateAnything/tree/main.
+
+meta() { # meta MODEL -> stem sha256 size
+    case $1 in
+    small) echo DelineateAnything-S 5463cdfb73690fc506035e4f7dce26a4c06af6ef4d207570513110c4b879d643 17635629 ;;
+    large) echo DelineateAnything e3dcda35780083aeaefe9425b73b15a30561cdc12c43277041d04f9e88ede029 124746842 ;;
+    large_v2) echo DelineateAnythingv2 46700b8a279b07922953a11adaeb5e658d9a2384b6334c8e0a3090886218915a 124747297 ;;
+    *) return 1 ;;
+    esac
+}
+
+filesize() {
+    stat -c %s "$1" 2>/dev/null || echo 0
+}
+
+verify() { # verify FILE SHA256
+    [ "$VERIFY" = 1 ] || return 0
+    command -v sha256sum >/dev/null || die "sha256sum not found (coreutils)"
+    got=$(sha256sum "$1" | cut -d' ' -f1)
+    [ "$got" = "$2" ] || {
+        echo "delineatecl-fetch: $1: SHA-256 $got, expected $2" >&2
+        return 1
+    }
+}
+
+# Download URL to OUT.part with resume and retries, then rename to OUT.
+download() { # download URL OUT SIZE SLOT
+    url=$1 out=$2 size=$3 slot=$4
+    part=$out.part
+    command -v curl >/dev/null || die "curl not found; install curl, or put the checkpoint in $DEST"
+    try=0
+    while :; do
+        try=$((try + 1))
+        curl -fL --silent --show-error -C - --retry 3 --retry-delay 5 \
+            --connect-timeout 30 -o "$part" "$url?download=true" &
+        cpid=$!
+        while kill -0 $cpid 2>/dev/null; do
+            have=$(filesize "$part")
+            mm "$slot" "$((have * 90 / size))" \
+                "downloading $(basename "$out"): $((have / 1048576)) of $((size / 1048576)) MiB, try $try" running
+            sleep 1
+        done
+        if wait $cpid && [ "$(filesize "$part")" -eq "$size" ]; then
+            break
+        fi
+        # A finished file of the wrong size cannot be resumed: start again.
+        [ "$(filesize "$part")" -lt "$size" ] || rm -f "$part"
+        [ $try -lt $RETRIES ] || {
+            mm "$slot" "" "download failed after $try tries" failed
+            die "cannot download $url after $try tries (rerun to resume)"
+        }
+        echo "delineatecl-fetch: connection dropped, resuming ($try/$RETRIES)..." >&2
+        mm "$slot" "" "connection dropped, resuming ($try/$RETRIES)" blocked
+        sleep $((try < 6 ? 5 * try : 30))
+    done
+    mm "$slot" 90 "checking $(basename "$out")" running
+    if ! verify "$part" "$sha"; then
+        rm -f "$part"
+        mm "$slot" "" "checksum mismatch" failed
+        die "corrupt download of $url (removed; rerun)"
+    fi
+    mv -f "$part" "$out"
+}
+
+slot=
+trap '[ -z "$slot" ] || mm "$slot" "" "interrupted" failed; exit 130' INT TERM
+
 EXPORT=$(command -v yolocl-export || true)
-if [ -z "$EXPORT" ]; then
-    echo "delineatecl-fetch: yolocl-export not found (package yolocl-export)" >&2
-    exit 1
-fi
+[ -n "$EXPORT" ] || die "yolocl-export not found (package yolocl-export)"
 mkdir -p "$DEST"
-WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
 
 for m in "$@"; do
-    case $m in
-    small) stem=DelineateAnything-S ;;
-    large) stem=DelineateAnything ;;
-    large_v2) stem=DelineateAnythingv2 ;;
-    *) echo "delineatecl-fetch: unknown model $m (small, large, large_v2)" >&2
-       exit 2 ;;
-    esac
+    info=$(meta "$m") || die "unknown model $m (small, large, large_v2)"
+    set -- $info
+    stem=$1 sha=$2 size=$3
+    slot=delineatecl-fetch-$m
     if [ -n "$FROM" ]; then
         pt=$FROM/$stem.pt
-        [ -r "$pt" ] || { echo "delineatecl-fetch: no $pt" >&2; exit 1; }
+        [ -r "$pt" ] || die "no $pt"
     else
-        pt=$WORK/$stem.pt
-        echo "Downloading $stem.pt..."
-        if command -v curl >/dev/null; then
-            curl -fL --retry 3 -o "$pt" "$REPO_URL/$stem.pt?download=true"
-        else
-            wget -O "$pt" "$REPO_URL/$stem.pt?download=true"
+        pt=$DEST/$stem.pt
+        if [ ! -r "$pt" ]; then
+            [ "${DELINEATECL_OFFLINE:-0}" = 0 ] ||
+                die "$pt is missing and DELINEATECL_OFFLINE is set: put the checkpoint there, or use --from"
+            echo "Downloading $stem.pt to $DEST..."
+            download "$REPO_URL/$stem.pt" "$pt" "$size" "$slot"
         fi
     fi
+    mm "$slot" 90 "checking $stem.pt" running
+    verify "$pt" "$sha" || {
+        mm "$slot" "" "checksum mismatch: $pt" failed
+        die "$pt is not the published checkpoint (--no-verify to use it anyway)"
+    }
     echo "Converting $stem..."
-    # The command line pins the input size the delineation uses (512).
-    "$EXPORT" $CHECK --imgsz 512 -o "$DEST/$stem.yolocl" "$pt"
+    mm "$slot" 92 "converting $stem with yolocl-export" running
+    # The command line pins the input size the delineation uses (512). The
+    # model is written next to its final name, then renamed.
+    if ! "$EXPORT" $CHECK --imgsz 512 -o "$DEST/$stem.yolocl.part" "$pt"; then
+        rm -f "$DEST/$stem.yolocl.part"
+        mm "$slot" "" "conversion of $stem failed" failed
+        die "conversion of $pt failed"
+    fi
+    mv -f "$DEST/$stem.yolocl.part" "$DEST/$stem.yolocl"
+    mm "$slot" 100 "$m: $DEST/$stem.yolocl" done
     echo "$m: $DEST/$stem.yolocl"
 done

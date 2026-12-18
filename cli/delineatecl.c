@@ -18,15 +18,21 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <yolocl.h>
+#include <cpl_conv.h>
+#include <gdal.h>
+#include <ogr_api.h>
 
 #include "delineatecl.h"
+#include "selftest.h"
 
 static void usage(FILE *f)
 {
     fprintf(
         f,
         "Usage: delineatecl [options] -o OUTPUT.gpkg INPUT...\n"
+        "       delineatecl info [--json] [-d DEVICE] [-p PROFILE]\n"
+        "       delineatecl selftest [-d DEVICE] [-p PROFILE] [-m MODEL] "
+        "[--data DIR]\n"
         "Delineate agricultural fields with Delineate-Anything on an OpenCL "
         "device.\n"
         "INPUT is a georeferenced raster or a directory of .tif files; all "
@@ -85,12 +91,25 @@ static void usage(FILE *f)
         "  -v, --verbose           messages; -vv adds per-stage and "
         "per-kernel timing\n"
         "  -q, --quiet             no progress line\n"
+        "      --json              print a summary of the run (outputs, "
+        "field count,\n"
+        "                          areas, timings, device) as JSON on "
+        "stdout\n"
         "  -V, --version\n"
         "  -h, --help\n"
         "\n"
-        "Models are found by name in $DELINEATECL_MODEL_PATH,\n"
-        "~/.local/share/delineatecl/models and /usr/share/delineatecl/models;\n"
-        "delineatecl-fetch downloads and converts them.\n");
+        "\n"
+        "info prints the version, the OpenCL device and profile, and the "
+        "models found;\n"
+        "selftest runs the delineation on a small shipped tile and checks "
+        "the fields.\n"
+        "\n"
+        "Models are found by name in $DELINEATECL_MODEL_PATH, "
+        "~/models/delineate,\n"
+        "~/.local/share/delineatecl/models and /usr/share/delineatecl/models; "
+        "run\n"
+        "delineatecl-fetch once to install them. delineatecl never uses the "
+        "network.\n");
 }
 
 static int quiet, tty;
@@ -158,8 +177,237 @@ static int add_input(char ***v, int *n, const char *p)
     return 0;
 }
 
+/* ------------------------------------------------------------------------
+ * JSON output. */
+
+static void json_str(FILE *f, const char *s)
+{
+    if (!s) {
+        fputs("null", f);
+        return;
+    }
+    fputc('"', f);
+    for (; *s; s++) {
+        const unsigned char c = (unsigned char)*s;
+
+        if (c == '"' || c == '\\')
+            fprintf(f, "\\%c", c);
+        else if (c == '\n')
+            fputs("\\n", f);
+        else if (c == '\t')
+            fputs("\\t", f);
+        else if (c < 0x20)
+            fprintf(f, "\\u%04x", c);
+        else
+            fputc(c, f);
+    }
+    fputc('"', f);
+}
+
+static void json_device(FILE *f, const delineatecl_ctx *ctx)
+{
+    fputs("\"device\": {\"name\": ", f);
+    json_str(f, delineatecl_ctx_device_name(ctx));
+    fputs(", \"platform\": ", f);
+    json_str(f, delineatecl_ctx_platform_name(ctx));
+    fputs(", \"profile\": ", f);
+    json_str(f, delineatecl_ctx_profile(ctx));
+    fputs(", \"profile_reason\": ", f);
+    json_str(f, delineatecl_ctx_profile_reason(ctx));
+    fputs("}", f);
+}
+
+static void print_summary(FILE *f, const delineatecl_ctx *ctx,
+                          const delineatecl_options *o)
+{
+    const delineatecl_run_info *r = delineatecl_ctx_last_run(ctx);
+
+    fputs("{\"version\": ", f);
+    json_str(f, delineatecl_version());
+    fputs(", \"output\": ", f);
+    json_str(f, r->output);
+    fputs(", \"layer\": ", f);
+    json_str(f, o->layer_name);
+    fputs(", \"simplified\": ", f);
+    json_str(f, r->simplified[0] ? r->simplified : NULL);
+    fprintf(f,
+            ", \"fields\": %lld, \"simplified_fields\": %lld, "
+            "\"area_m2\": %.3f, \"mean_area_m2\": %.3f, \"tiles\": %lld, "
+            "\"regions\": %d, \"scale\": %d, ",
+            r->fields, r->simplified[0] ? r->simplified_fields : 0, r->area_m2,
+            r->mean_area_m2, r->tiles, r->regions, r->scale);
+    fputs("\"inputs\": [", f);
+    for (int i = 0; i < o->ninputs; i++) {
+        fputs(i ? ", " : "", f);
+        json_str(f, o->inputs[i]);
+    }
+    fputs("], \"models\": [", f);
+    for (int i = 0; i < delineatecl_ctx_num_models(ctx); i++) {
+        fputs(i ? ", {\"name\": " : "{\"name\": ", f);
+        json_str(f, o->models[i]);
+        fputs(", \"path\": ", f);
+        json_str(f, delineatecl_ctx_model_path(ctx, i));
+        fputs("}", f);
+    }
+    fputs("], ", f);
+    json_device(f, ctx);
+    fprintf(f,
+            ", \"seconds\": {\"total\": %.3f, \"normalisation\": %.3f, "
+            "\"tiles\": %.3f, \"network\": %.3f, \"waiting_workers\": %.3f, "
+            "\"regions\": %.3f, \"polygonisation\": %.3f, \"merge\": %.3f, "
+            "\"simplification\": %.3f}}\n",
+            r->t_total, r->t_normalisation, r->t_tiles, r->t_network,
+            r->t_wait_workers, r->t_region, r->t_polygonisation, r->t_merge,
+            r->t_simplification);
+}
+
+static long long count_features(const char *path, const char *layer)
+{
+    GDALDatasetH ds;
+    OGRLayerH l;
+    long long n = -1;
+
+    GDALAllRegister();
+    CPLSetConfigOption("GDAL_PAM_ENABLED", "NO");
+    ds = GDALOpenEx(path, GDAL_OF_VECTOR | GDAL_OF_READONLY, NULL, NULL, NULL);
+    l = ds ? GDALDatasetGetLayerByName(ds, layer) : NULL;
+    if (l)
+        n = OGR_L_GetFeatureCount(l, TRUE);
+    if (ds)
+        GDALClose(ds);
+    return n;
+}
+
+/* A checkpoint of a model that was never converted, in the model folders
+ * (malloc'ed path), or NULL. */
+static char *unconverted(const char *name)
+{
+    static const char *const map[][2] = {{"small", "DelineateAnything-S"},
+                                         {"large", "DelineateAnything"},
+                                         {"large_v2", "DelineateAnythingv2"}};
+    char dir[4096], pt[4200];
+
+    for (int d = 0; delineatecl_model_dir(d, dir, sizeof(dir)) == 0; d++)
+        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+            if (strcmp(map[i][0], name))
+                continue;
+            snprintf(pt, sizeof(pt), "%s/%s.pt", dir, map[i][1]);
+            if (access(pt, R_OK) == 0)
+                return strdup(pt);
+        }
+    return NULL;
+}
+
+/* delineatecl info [--json] [-d DEVICE] [-p PROFILE] */
+static int cmd_info(int argc, char **argv)
+{
+    static const char *const names[] = {"small", "large", "large_v2"};
+    delineatecl_options o;
+    delineatecl_ctx *ctx;
+    char err[1024] = "", dir[4096];
+    int json = 0;
+
+    delineatecl_options_default(&o);
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--json"))
+            json = 1;
+        else if ((!strcmp(argv[i], "-d") || !strcmp(argv[i], "--device")) &&
+                 i + 1 < argc)
+            o.device = argv[++i];
+        else if ((!strcmp(argv[i], "-p") || !strcmp(argv[i], "--profile")) &&
+                 i + 1 < argc)
+            o.profile = argv[++i];
+        else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            printf("Usage: delineatecl info [--json] [-d DEVICE] [-p "
+                   "PROFILE]\n");
+            return 0;
+        }
+        else {
+            fprintf(stderr, "delineatecl info: unknown argument '%s'\n",
+                    argv[i]);
+            return 2;
+        }
+    }
+    ctx = delineatecl_ctx_create(&o, err, sizeof(err));
+    if (json) {
+        printf("{\"version\": ");
+        json_str(stdout, delineatecl_version());
+        printf(", \"abi\": %d, ", delineatecl_abi_version());
+        if (ctx)
+            json_device(stdout, ctx);
+        else {
+            printf("\"device\": null, \"device_error\": ");
+            json_str(stdout, err);
+        }
+        printf(", \"model_dirs\": [");
+        for (int d = 0; delineatecl_model_dir(d, dir, sizeof(dir)) == 0; d++) {
+            fputs(d ? ", " : "", stdout);
+            json_str(stdout, dir);
+        }
+        printf("], \"models\": {");
+        for (int i = 0; i < 3; i++) {
+            char *p = delineatecl_find_model(names[i]);
+
+            printf("%s\"%s\": ", i ? ", " : "", names[i]);
+            json_str(stdout, p);
+            free(p);
+        }
+        printf("}, \"unconverted\": {");
+        for (int i = 0, k = 0; i < 3; i++) {
+            char *p = delineatecl_find_model(names[i]);
+            char *pt = p ? NULL : unconverted(names[i]);
+
+            if (pt) {
+                printf("%s\"%s\": ", k++ ? ", " : "", names[i]);
+                json_str(stdout, pt);
+            }
+            free(p);
+            free(pt);
+        }
+        printf("}, \"selftest_dir\": ");
+        json_str(stdout, selftest_default_dir());
+        printf("}\n");
+    }
+    else {
+        printf("delineatecl %s (ABI %d)\n", delineatecl_version(),
+               delineatecl_abi_version());
+        if (ctx)
+            printf("device:   %s (%s)\nprofile:  %s (%s)\n",
+                   delineatecl_ctx_device_name(ctx),
+                   delineatecl_ctx_platform_name(ctx),
+                   delineatecl_ctx_profile(ctx),
+                   delineatecl_ctx_profile_reason(ctx));
+        else
+            printf("device:   none (%s)\n", err);
+        printf("model folders, in search order:\n");
+        for (int d = 0; delineatecl_model_dir(d, dir, sizeof(dir)) == 0; d++)
+            printf("  %s\n", dir);
+        printf("models:\n");
+        for (int i = 0; i < 3; i++) {
+            char *p = delineatecl_find_model(names[i]);
+            char *pt = p ? NULL : unconverted(names[i]);
+
+            if (p)
+                printf("  %-9s %s\n", names[i], p);
+            else if (pt)
+                printf("  %-9s not converted: %s (run delineatecl-fetch "
+                       "%s)\n",
+                       names[i], pt, names[i]);
+            else
+                printf("  %-9s not found (run delineatecl-fetch %s)\n",
+                       names[i], names[i]);
+            free(p);
+            free(pt);
+        }
+        printf("selftest: %s\n", selftest_default_dir());
+    }
+    delineatecl_ctx_destroy(ctx);
+    return ctx ? 0 : 1;
+}
+
 enum {
     OPT_LIST_DEVICES = 256,
+    OPT_JSON,
     OPT_MASK,
     OPT_VRT,
     OPT_IOU,
@@ -197,6 +445,7 @@ int main(int argc, char **argv)
         {"threads", required_argument, 0, 't'},
         {"verbose", no_argument, 0, 'v'},
         {"quiet", no_argument, 0, 'q'},
+        {"json", no_argument, 0, OPT_JSON},
         {"version", no_argument, 0, 'V'},
         {"help", no_argument, 0, 'h'},
         {0, 0, 0, 0},
@@ -208,6 +457,13 @@ int main(int argc, char **argv)
     char **inputs = NULL;
     int ninputs = 0;
     const char *simplify_src = NULL;
+    int json = 0;
+    delineatecl_ctx *ctx;
+
+    if (argc > 1 && !strcmp(argv[1], "info"))
+        return cmd_info(argc - 1, argv + 1);
+    if (argc > 1 && !strcmp(argv[1], "selftest"))
+        return cmd_selftest(argc - 1, argv + 1);
     delineatecl_options_default(&o);
     tty = isatty(2);
     while ((c = getopt_long(argc, argv, "m:d:p:b:s:c:O:o:t:vqVh", lo, NULL)) !=
@@ -227,7 +483,7 @@ int main(int argc, char **argv)
             o.profile = optarg;
             break;
         case OPT_LIST_DEVICES:
-            return yolocl_list_devices(stdout) < 0;
+            return delineatecl_list_devices(stdout) < 0;
         case OPT_MASK:
             o.mask = optarg;
             break;
@@ -300,9 +556,12 @@ int main(int argc, char **argv)
         case 'q':
             quiet = 1;
             break;
+        case OPT_JSON:
+            json = 1;
+            break;
         case 'V':
-            printf("delineatecl %s (libyolocl %s)\n", delineatecl_version(),
-                   yolocl_version());
+            printf("delineatecl %s (ABI %d)\n", delineatecl_version(),
+                   delineatecl_abi_version());
             return 0;
         case 'h':
             usage(stdout);
@@ -333,6 +592,16 @@ int main(int argc, char **argv)
             fprintf(stderr, "delineatecl: %s\n", err);
             return 1;
         }
+        if (json) {
+            printf("{\"version\": ");
+            json_str(stdout, delineatecl_version());
+            printf(", \"source\": ");
+            json_str(stdout, simplify_src);
+            printf(", \"simplified\": ");
+            json_str(stdout, o.output);
+            printf(", \"simplified_fields\": %lld}\n",
+                   count_features(o.output, o.layer_name));
+        }
         return 0;
     }
     for (int i = optind; i < argc; i++)
@@ -352,9 +621,19 @@ int main(int argc, char **argv)
     o.models = models;
     o.nmodels = nmodels;
     o.progress = on_progress;
-    rc = delineatecl_run(&o, err, sizeof(err));
+    {
+        /* The device first; the run loads the models after its checks. */
+        delineatecl_options dev = o;
+
+        dev.nmodels = 0;
+        ctx = delineatecl_ctx_create(&dev, err, sizeof(err));
+    }
+    rc = ctx ? delineatecl_run_ctx(ctx, &o, err, sizeof(err)) : -1;
     if (tty && !quiet)
         fputs("\r\033[K", stderr);
+    if (rc == 0 && json)
+        print_summary(stdout, ctx, &o);
+    delineatecl_ctx_destroy(ctx);
     for (int i = 0; i < ninputs; i++)
         free(inputs[i]);
     free(inputs);

@@ -1,9 +1,42 @@
 #!/usr/bin/make -f
 # SPDX-License-Identifier: Unlicense
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+include /usr/share/dpkg/architecture.mk
+
+# The Python module (python/) is built by pybuild, which installs it
+# straight into debian/python3-delineatecl (no .install file needed).
+export PYBUILD_NAME = delineatecl
+PYBUILD = --buildsystem=pybuild --sourcedirectory=python
+BUILDDIR = $(CURDIR)/obj-$(DEB_HOST_GNU_TYPE)
 
 %:
-	dh $@ --buildsystem=cmake
+	dh $@ --buildsystem=cmake --with python3
 
 override_dh_auto_configure:
-	dh_auto_configure -- -DDELINEATECL_BUILD_TESTS=OFF
+	dh_auto_configure -- -DDELINEATECL_BUILD_TESTS=ON \
+	  -DDELINEATECL_INSTALL_MANPAGES=OFF
+	dh_auto_configure $(PYBUILD)
+
+override_dh_auto_build:
+	dh_auto_build
+	dh_auto_build $(PYBUILD)
+
+# Building needs no OpenCL device: the tests that would run the network
+# skip themselves without one. autopkgtest (debian/tests) runs them on the
+# CPU through PoCL.
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cd $(BUILDDIR) && ctest --output-on-failure
+	DELINEATECL_LIBRARY=$(BUILDDIR)/libdelineatecl.so.0 \
+	  DELINEATECL_NO_METAMONITOR=1 PYTHONPATH=$(CURDIR)/python \
+	  python3 -B -m pytest -q -p no:cacheprovider python/tests
+endif
+
+override_dh_auto_install:
+	dh_auto_install
+	dh_auto_install $(PYBUILD)
+
+override_dh_auto_clean:
+	dh_auto_clean
+	dh_auto_clean $(PYBUILD)
+	rm -rf python/build python/*.egg-info

@@ -29,8 +29,12 @@ struct model {
 
 struct net {
     yolocl_ctx *ctx;
+    logger lg;
     int nmodels;
     struct model mod[DELINEATECL_MAX_MODELS];
+    char *names[DELINEATECL_MAX_MODELS]; /* As requested. */
+    char *paths[DELINEATECL_MAX_MODELS]; /* Files loaded. */
+    char reason[96];
     float *chw;
     float conf, iou;
     int max_det;
@@ -43,38 +47,91 @@ const char *net_device(const net *n)
     return yolocl_ctx_device_name(n->ctx);
 }
 
-void net_free(net *n)
+const char *net_platform(const net *n)
 {
-    if (!n)
-        return;
+    return yolocl_ctx_platform_name(n->ctx);
+}
+
+const char *net_profile(const net *n)
+{
+    return yolocl_profile_name(yolocl_ctx_profile(n->ctx));
+}
+
+const char *net_profile_reason(const net *n)
+{
+    return n->reason;
+}
+
+int net_num_models(const net *n)
+{
+    return n->nmodels;
+}
+
+const char *net_model_path(const net *n, int i)
+{
+    return i >= 0 && i < n->nmodels ? n->paths[i] : NULL;
+}
+
+double net_network_seconds(const net *n)
+{
+    return n->t_forward + n->t_read + n->t_decode;
+}
+
+long net_tiles(const net *n)
+{
+    return n->tiles;
+}
+
+void net_reset_profile(net *n)
+{
+    n->t_forward = n->t_read = n->t_decode = 0;
+    n->tiles = 0;
+    yolocl_reset_profile(n->ctx);
+}
+
+static void free_models(net *n)
+{
     for (int i = 0; i < n->nmodels; i++) {
         yolocl_model_free(n->mod[i].m);
         free(n->mod[i].boxes);
         free(n->mod[i].scores);
         free(n->mod[i].coef);
         free(n->mod[i].proto);
+        free(n->names[i]);
+        free(n->paths[i]);
+        n->names[i] = n->paths[i] = NULL;
     }
+    memset(n->mod, 0, sizeof(n->mod));
+    n->nmodels = 0;
+}
+
+void net_free(net *n)
+{
+    if (!n)
+        return;
+    free_models(n);
     if (n->ctx)
         yolocl_ctx_destroy(n->ctx);
     free(n->chw);
     free(n);
 }
 
-net *net_load(const delineatecl_options *o, char *err, size_t errlen)
+net *net_open(const delineatecl_options *o, const logger *lg, char *err,
+              size_t errlen)
 {
     net *n = calloc(1, sizeof(*n));
     yolocl_ctx_options co;
+    int forced = 0;
 
     if (!n) {
         set_err(err, errlen, "out of memory");
         return NULL;
     }
-    n->conf = o->conf;
-    n->iou = o->iou;
-    n->max_det = o->max_det;
+    n->lg = *lg;
     yolocl_ctx_options_default(&co);
     co.device = o->device;
-    co.verbose = o->verbose;
+    /* libyolocl prints on stderr: only when nobody else takes messages. */
+    co.verbose = lg->fn ? 0 : lg->verbose;
     if (o->profile) {
         const int p = yolocl_profile_parse(o->profile);
 
@@ -86,48 +143,73 @@ net *net_load(const delineatecl_options *o, char *err, size_t errlen)
             return NULL;
         }
         co.profile = (yolocl_profile)p;
+        forced = p != YOLOCL_PROFILE_AUTO;
     }
     n->ctx = yolocl_ctx_create(&co, err, errlen);
     if (!n->ctx) {
         free(n);
         return NULL;
     }
-    msg(1, "device %s (%s), profile %s", yolocl_ctx_device_name(n->ctx),
-        yolocl_ctx_platform_name(n->ctx),
-        yolocl_profile_name(yolocl_ctx_profile(n->ctx)));
+    snprintf(n->reason, sizeof(n->reason), "%s",
+             forced ? "forced by the profile option"
+                    : "detected by libyolocl from the device type and memory");
+    msg(lg, 1, "device %s (%s), profile %s (%s)",
+        yolocl_ctx_device_name(n->ctx), yolocl_ctx_platform_name(n->ctx),
+        yolocl_profile_name(yolocl_ctx_profile(n->ctx)), n->reason);
     n->chw = malloc(sizeof(float) * 3 * TILE_PX * TILE_PX);
     if (!n->chw) {
         set_err(err, errlen, "out of memory");
         net_free(n);
         return NULL;
     }
+    return n;
+}
+
+static int same_models(const net *n, const delineatecl_options *o)
+{
+    if (n->nmodels != o->nmodels)
+        return 0;
+    for (int i = 0; i < n->nmodels; i++)
+        if (strcmp(n->names[i], o->models[i]))
+            return 0;
+    return 1;
+}
+
+int net_load_models(net *n, const delineatecl_options *o, char *err,
+                    size_t errlen)
+{
+    const logger *lg = &n->lg;
+
+    n->conf = o->conf;
+    n->iou = o->iou;
+    n->max_det = o->max_det;
+    if (o->nmodels < 1 || o->nmodels > DELINEATECL_MAX_MODELS) {
+        set_err(err, errlen, "give between 1 and %d models",
+                DELINEATECL_MAX_MODELS);
+        return -1;
+    }
+    if (same_models(n, o))
+        return 0;
+    free_models(n);
     for (int i = 0; i < o->nmodels; i++) {
         struct model *md = &n->mod[i];
         char *path = delineatecl_find_model(o->models[i]);
         int w, h, a = 0;
         long nb, ns, nc, np;
 
-        if (!path) {
-            set_err(err, errlen,
-                    "model '%s' not found (looked for %s.yolocl and the "
-                    "Delineate-Anything file names in $DELINEATECL_MODEL_PATH, "
-                    "~/.local/share/delineatecl/models and "
-                    "/usr/share/delineatecl/models; convert the .pt files "
-                    "with delineatecl-fetch)",
-                    o->models[i], o->models[i]);
-            net_free(n);
-            return NULL;
-        }
+        if (!path)
+            goto fail_notfound;
         md->m = yolocl_model_load(n->ctx, path, err, errlen);
+        n->names[i] = strdup(o->models[i]);
+        n->paths[i] = path;
         n->nmodels = i + 1;
-        if (!md->m) {
-            free(path);
-            net_free(n);
-            return NULL;
+        if (!md->m || !n->names[i]) {
+            if (md->m)
+                set_err(err, errlen, "out of memory");
+            goto fail;
         }
-        msg(1, "model %s: %s, %.1f GFLOP per tile", o->models[i], path,
+        msg(lg, 1, "model %s: %s, %.1f GFLOP per tile", o->models[i], path,
             yolocl_model_flops(md->m) * 1e-9);
-        free(path);
         yolocl_model_input_size(md->m, &w, &h);
         if (yolocl_model_task(md->m) != YOLOCL_TASK_SEGMENT || w != TILE_PX ||
             h != TILE_PX) {
@@ -136,8 +218,7 @@ net *net_load(const delineatecl_options *o, char *err, size_t errlen)
                     "input %dx%d)",
                     o->models[i], TILE_PX, TILE_PX,
                     yolocl_task_name(yolocl_model_task(md->m)), w, h);
-            net_free(n);
-            return NULL;
+            goto fail;
         }
         nb = yolocl_output(md->m, "o2m.boxes", NULL, 0);
         ns = yolocl_output(md->m, "o2m.scores", NULL, 0);
@@ -147,8 +228,7 @@ net *net_load(const delineatecl_options *o, char *err, size_t errlen)
             set_err(err, errlen,
                     "model '%s' lacks the o2m segmentation outputs",
                     o->models[i]);
-            net_free(n);
-            return NULL;
+            goto fail;
         }
         /* Strides 8, 16, 32: the anchors of a 512 input. */
         for (int l = 0; l < 3; l++) {
@@ -162,12 +242,11 @@ net *net_load(const delineatecl_options *o, char *err, size_t errlen)
         if (ns % a) {
             set_err(err, errlen, "model '%s': %ld scores for %d anchors",
                     o->models[i], ns, a);
-            net_free(n);
-            return NULL;
+            goto fail;
         }
         md->A = a;
         if (ns / a != 1)
-            msg(1, "model %s has %ld classes; all are fields", o->models[i],
+            msg(lg, 1, "model %s has %ld classes; all are fields", o->models[i],
                 ns / a);
         md->reg_max = (int)(nb / a / 4);
         md->nm = (int)(nc / a);
@@ -176,13 +255,11 @@ net *net_load(const delineatecl_options *o, char *err, size_t errlen)
             nb != 4L * md->reg_max * a) {
             set_err(err, errlen, "model '%s': unexpected output shapes",
                     o->models[i]);
-            net_free(n);
-            return NULL;
+            goto fail;
         }
         if (i > 0 && (md->nm != n->mod[0].nm || md->ph != n->mod[0].ph)) {
             set_err(err, errlen, "models with different mask prototypes");
-            net_free(n);
-            return NULL;
+            goto fail;
         }
         md->boxes = malloc(sizeof(float) * nb);
         md->scores = malloc(sizeof(float) * ns);
@@ -190,23 +267,47 @@ net *net_load(const delineatecl_options *o, char *err, size_t errlen)
         md->proto = malloc(sizeof(float) * np);
         if (!md->boxes || !md->scores || !md->coef || !md->proto) {
             set_err(err, errlen, "out of memory");
-            net_free(n);
-            return NULL;
+            goto fail;
         }
+        continue;
+    fail_notfound:
+        model_not_found(o->models[i], err, errlen);
+        goto fail;
+    }
+    return 0;
+fail:
+    /* A partly loaded set is never kept. */
+    free_models(n);
+    return -1;
+}
+
+net *net_load(const delineatecl_options *o, const logger *lg, char *err,
+              size_t errlen)
+{
+    net *n = net_open(o, lg, err, errlen);
+
+    if (n && net_load_models(n, o, err, errlen) < 0) {
+        net_free(n);
+        return NULL;
     }
     return n;
 }
 
 void net_print_profile(net *n)
 {
+    log_stream ls;
+    FILE *f;
+
     if (n->tiles == 0)
         return;
-    fprintf(stderr,
-            "delineatecl: %ld tiles: forward %.1f ms, outputs %.1f ms, "
-            "decode %.1f ms per tile\n",
-            n->tiles, 1e3 * n->t_forward / n->tiles, 1e3 * n->t_read / n->tiles,
-            1e3 * n->t_decode / n->tiles);
-    yolocl_print_profile(n->ctx, stderr);
+    prof(&n->lg,
+         "%ld tiles: forward %.1f ms, outputs %.1f ms, decode %.1f ms per tile",
+         n->tiles, 1e3 * n->t_forward / n->tiles, 1e3 * n->t_read / n->tiles,
+         1e3 * n->t_decode / n->tiles);
+    f = log_stream_begin(&n->lg, &ls);
+    if (f)
+        yolocl_print_profile(n->ctx, f);
+    log_stream_end(&n->lg, &ls, 2);
 }
 
 void tile_dets_free(tile_dets *d)

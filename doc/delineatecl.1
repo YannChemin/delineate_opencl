@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: AGPL-3.0-only
-.TH DELINEATECL 1 "December 2026" "delineatecl 0.1.0" "User Commands"
+.TH DELINEATECL 1 "December 2026" "delineatecl 0.2.0" "User Commands"
 .SH NAME
 delineatecl \- delineate agricultural fields with Delineate-Anything on an OpenCL device
 .SH SYNOPSIS
@@ -15,6 +15,13 @@ delineatecl \- delineate agricultural fields with Delineate-Anything on an OpenC
 [\fB\-\-scale\fR \fIN\fR]
 .B \-o
 .I OUTPUT.gpkg
+.br
+.B delineatecl info
+[\fB\-\-json\fR] [\fB\-d\fR \fIDEVICE\fR] [\fB\-p\fR \fIPROFILE\fR]
+.br
+.B delineatecl selftest
+[\fB\-d\fR \fIDEVICE\fR] [\fB\-p\fR \fIPROFILE\fR] [\fB\-m\fR \fIMODEL\fR]
+[\fB\-\-data\fR \fIDIR\fR] [\fB\-v\fR]
 .br
 .B delineatecl \-\-list\-devices
 .br
@@ -48,6 +55,38 @@ their positive values (8-bit images are used as they are), unless
 and
 .B \-O max=
 are given.
+.PP
+.B delineatecl
+never uses the network. The models are installed once, by
+.BR delineatecl\-fetch (1).
+.SH COMMANDS
+.TP
+.B info
+Print the version and binary interface (ABI) of the library, the OpenCL
+device and profile that a run would use and why, the model folders in
+search order, and the models found in them (and checkpoints that were not
+converted yet). With
+.B \-\-json
+the same as one JSON object on standard output. The exit status is 1 when no
+OpenCL device can be opened.
+.TP
+.B selftest
+Delineate the small georeferenced tile shipped in
+.B /usr/share/delineatecl/selftest
+(or
+.IR DIR ,
+or
+.BR $DELINEATECL_SELFTEST_DIR )
+with
+.I MODEL
+(default
+.BR small ),
+from its file and from memory, and compare the fields with the expected
+ones: 90 % of them must be found again at an IoU of 0.9 or more, and the
+counts must agree within 10 % (another device computes slightly different
+scores, so a field near the confidence threshold may come or go). The
+in-memory run must give the same fields as the file run. Exit status 0 when
+it passes, 1 when it fails, 77 when the model is not installed (skipped).
 .SH OUTPUT
 .I OUTPUT.gpkg
 holds the layer
@@ -173,13 +212,51 @@ Messages; twice for the time of each stage and of each network kernel.
 .TP
 .BR \-q ", " \-\-quiet
 No progress line.
+.TP
+.B \-\-json
+After a successful run, print a summary on standard output as one JSON
+object: the output files and layer, the field counts (delineated and
+simplified), the total and mean field area in square metres, the number of
+tiles and regions, the scale, the inputs, the models and their files, the
+device and profile, and the time of each stage in seconds. With
+.BR \-\-simplify\-only ,
+the simplified file and its field count. Programs read this instead of
+opening the GeoPackage.
+.SH MODELS
+A model name
+.RB ( small ,
+.BR large ,
+.BR large_v2 )
+is looked up as
+.IB name .yolocl
+and as the Delineate-Anything file name
+.RB ( DelineateAnything\-S.yolocl ,
+.BR DelineateAnything.yolocl ,
+.BR DelineateAnythingv2.yolocl )
+in each folder of
+.BR $DELINEATECL_MODEL_PATH ,
+then in
+.B ~/models/delineate
+(the weights folder, where
+.BR delineatecl\-fetch (1)
+writes),
+.B $XDG_DATA_HOME/delineatecl/models
+(default
+.BR ~/.local/share/delineatecl/models )
+and
+.BR /usr/share/delineatecl/models .
+When only the PyTorch checkpoint
+.RB ( .pt )
+is found, the error says how to convert it.
 .SH ENVIRONMENT
 .TP
 .B DELINEATECL_MODEL_PATH
-Directory searched first for the models by name; then
-.B ~/.local/share/delineatecl/models
-and
-.BR /usr/share/delineatecl/models .
+Folders searched first for the models by name, separated by colons (see
+.BR MODELS ).
+.TP
+.B DELINEATECL_SELFTEST_DIR
+Data of
+.BR "delineatecl selftest" .
 .TP
 .B YOLOCL_DEVICE
 Default OpenCL device.
@@ -196,9 +273,16 @@ in this directory, else in
 .BR $XDG_RUNTIME_DIR/metamonitor/slots ;
 .B DELINEATECL_NO_METAMONITOR
 turns it off.
+.SH EXIT STATUS
+0 on success, 1 on failure, 2 for a usage error;
+.B selftest
+also returns 77 when it is skipped.
 .SH EXAMPLES
 .nf
 delineatecl\-fetch large_v2
+delineatecl info
+delineatecl selftest \-d pocl
+delineatecl \-q \-\-json \-o fields.gpkg scene.tif
 delineatecl \-v \-\-mask lclu.tif \-o fields.gpkg scenes/
 delineatecl \-m small \-m large_v2 \-O merge_iou=0.75 \-o f.gpkg a.tif b.tif
 .fi
@@ -214,6 +298,7 @@ replaced unless
 is given.
 .SH SEE ALSO
 .BR delineatecl\-fetch (1),
+.BR libdelineatecl (3),
 .BR yolocl (1),
 .BR yolocl\-export (1)
 .SH LICENSE

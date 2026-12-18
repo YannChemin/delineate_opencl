@@ -4,11 +4,22 @@ Priority: optional
 Maintainer: Yann Chemin <MAINTAINER_EMAIL>
 Build-Depends: debhelper-compat (= 13),
                cmake,
+               dh-python,
                libgdal-dev,
                libyolocl-dev (>= 0.1.0),
-               pkgconf
-Standards-Version: 4.7.0
+               pkgconf,
+               pybuild-plugin-pyproject,
+               python3-all,
+               python3-gdal <!nocheck>,
+               python3-numpy,
+               python3-pytest <!nocheck>,
+               python3-setuptools
+Standards-Version: 4.7.2
 Rules-Requires-Root: no
+Homepage: https://github.com/YannChemin/delineate_opencl
+Vcs-Git: https://github.com/YannChemin/delineate_opencl.git
+Vcs-Browser: https://github.com/YannChemin/delineate_opencl
+Testsuite: autopkgtest
 
 Package: libdelineatecl0
 Section: libs
@@ -22,7 +33,11 @@ Description: field delineation with Delineate-Anything on OpenCL - library
  libyolocl on any OpenCL 1.2 device. It ports the reference pipeline: tiling
  and normalisation, field composition and merging across tiles, land-cover
  clipping and filtering, polygonisation, merging of cut fields and
- topology-preserving simplification, writing GeoPackages.
+ topology-preserving simplification, writing GeoPackages. Images can also be
+ passed from memory, with the fields returned as WKB.
+ .
+ The models are not included: delineatecl-fetch (package delineatecl)
+ installs them.
  .
  This package contains the shared library.
 
@@ -35,15 +50,39 @@ Description: field delineation with Delineate-Anything on OpenCL - development f
  libdelineatecl delineates agricultural fields in georeferenced images with
  the Delineate-Anything models on any OpenCL 1.2 device.
  .
- This package contains the header and the pkg-config file.
+ This package contains the header, the pkg-config file, the CMake package
+ configuration (find_package(delineatecl), target delineatecl::delineatecl)
+ and the libdelineatecl(3) manual page.
 
 Package: delineatecl
 Section: science
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}, curl | wget
+Multi-Arch: foreign
+Depends: ${shlibs:Depends}, ${misc:Depends}, curl
 Recommends: yolocl-export
 Description: field delineation with Delineate-Anything on OpenCL - command-line tool
  delineatecl delineates agricultural fields in GDAL rasters (a mosaic of
  files or a directory) with the Delineate-Anything models on an OpenCL
- device, and writes them to a GeoPackage with a simplified copy.
- delineatecl-fetch downloads and converts the models.
+ device, and writes them to a GeoPackage with a simplified copy; --json
+ prints a summary of the run. "delineatecl info" shows the device and the
+ models found, "delineatecl selftest" checks the installation on a small
+ shipped tile. delineatecl never uses the network.
+ .
+ delineatecl-fetch installs the models once: it downloads the checkpoints
+ (or takes local ones) and converts them with yolocl-export.
+
+Package: python3-delineatecl
+Section: python
+Architecture: all
+Depends: libdelineatecl0 (= ${source:Version}),
+         python3-numpy,
+         ${misc:Depends},
+         ${python3:Depends}
+Description: field delineation with Delineate-Anything on OpenCL - Python 3 module
+ libdelineatecl delineates agricultural fields in georeferenced images with
+ the Delineate-Anything models on any OpenCL 1.2 device.
+ .
+ This package contains the Python 3 module delineatecl, which calls the
+ library through ctypes: delineate raster files into GeoPackages, or numpy
+ arrays into WKB polygons with id, background and area columns, with no
+ PyTorch.

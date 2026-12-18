@@ -1,0 +1,3 @@
+# The system-wide model folder searched by delineatecl; administrators put
+# converted models there (delineatecl-fetch -d /usr/share/delineatecl/models).
+delineatecl: package-contains-empty-directory [usr/share/delineatecl/models/]

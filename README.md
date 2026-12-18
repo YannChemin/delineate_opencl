@@ -10,7 +10,8 @@ from the Python code: mosaic and normalisation, tiling and resampling, mask
 decoding, field composition and merging across tiles, land-cover clipping and
 filtering, the opening of the id raster, background classes, polygonisation,
 merging of fields cut by regions, and topology-preserving simplification.
-`delineatecl` is its command-line tool.
+`delineatecl` is its command-line tool, and the `delineatecl` Python module
+(`python/`) calls the library through ctypes, with no PyTorch.
 
 ## Build
 
@@ -19,21 +20,52 @@ Needs CMake, GDAL, OpenMP and `libyolocl-dev` (0.1.0 or later).
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-sudo cmake --install build      # or: dpkg-buildpackage -us -uc -b
+(cd build && ctest)             # the C API test
+sudo cmake --install build      # or the Debian packages, below
 ```
+
+The library exports only the `delineatecl_*` API (hidden visibility). C and C++
+programs find it with `pkg-config delineatecl` or, in CMake,
+`find_package(delineatecl)` and the target `delineatecl::delineatecl`; see
+`man libdelineatecl`.
+
+### Debian packages
+
+```sh
+dpkg-buildpackage -us -uc -b
+```
+
+builds `libdelineatecl0`, `libdelineatecl-dev`, `delineatecl` (the command,
+`delineatecl-fetch` and the selftest data) and `python3-delineatecl`, with
+their `-dbgsym` packages. `debian/tests/control` holds the autopkgtest
+(`autopkgtest . -- null`).
 
 ## Models
 
+The models are installed once, by the user who installs the tool:
+
 ```sh
-delineatecl-fetch                       # small, large and large_v2
-delineatecl-fetch --from ~/models/delineate large_v2   # local .pt files
+delineatecl-fetch                 # small, large and large_v2
+delineatecl-fetch large_v2        # one of them
 ```
 
-`delineatecl-fetch` downloads the checkpoints from Hugging Face
-(`MykolaL/DelineateAnything`) and converts them with `yolocl-export` (PyTorch and
-the Ultralytics sources needed) into `~/.local/share/delineatecl/models`.
-`delineatecl -m NAME` searches `$DELINEATECL_MODEL_PATH`, then that directory,
-then `/usr/share/delineatecl/models`.
+`delineatecl-fetch` works in the weights folder `~/models/delineate`. It takes
+each checkpoint (`DelineateAnything-S.pt`, `DelineateAnything.pt`,
+`DelineateAnythingv2.pt`) found there, or downloads the missing ones from
+Hugging Face (`MykolaL/DelineateAnything`; resumed after a dropped connection,
+checked against the published SHA-256), and converts them with
+`yolocl-export` into `.yolocl` files next to them. The conversion needs PyTorch
+and the Ultralytics sources, once, at install time only. `--from DIR` takes the
+checkpoints from another folder; `DELINEATECL_OFFLINE=1` turns a missing
+checkpoint into an error instead of a download.
+
+`delineatecl` itself never uses the network. `delineatecl -m NAME` searches
+`$DELINEATECL_MODEL_PATH`, then `~/models/delineate`,
+`~/.local/share/delineatecl/models` and `/usr/share/delineatecl/models`;
+`delineatecl info` shows the folders and what it found.
+
+The Delineate-Anything weights are published by their authors under the
+AGPL-3.0 (Hugging Face model card); no package contains them.
 
 ## Use
 
@@ -43,10 +75,30 @@ delineatecl -m small -d PoCL -o fields.gpkg a.tif b.tif
 delineatecl -O merge_iou=0.75 -O filter_classes=1,10 -o f.gpkg scene.tif
 delineatecl --list-options      # every setting of the reference configuration
 delineatecl --list-devices      # devices and their detected profile
+delineatecl info [--json]       # version, device and profile, models found
+delineatecl selftest            # delineate the shipped tile and check it
+delineatecl -q --json -o f.gpkg scene.tif   # summary of the run on stdout
 ```
 
 The output has a layer `fields` (`id`, `bg`, `area` in square metres) and a
 simplified copy `fields.simp.gpkg`. See `man delineatecl` for all options.
+
+### Python
+
+```python
+import delineatecl
+
+summary = delineatecl.run("scene.tif", "fields.gpkg", models=["small"])
+
+with delineatecl.Context(models=["large_v2"]) as ctx:   # device kept
+    out = ctx.fields(array, geotransform, "EPSG:32636", merge_iou=0.75)
+    # out["geometry"]: WKB (numpy object array); out["id"], out["bg"],
+    # out["area"]: numpy arrays; no GeoPackage involved
+```
+
+`array` is a numpy array of shape (bands, rows, cols), read in place when it is
+C-contiguous. Errors of the library raise `delineatecl.Error`; progress and
+messages can go to Python callables (`progress=`, `log=`).
 
 ### Device profiles
 
@@ -100,6 +152,10 @@ PoCL on the CPU: small model 42 s.
 ```sh
 export DELINEATECL_MODEL_PATH=...   # with DelineateAnything-S.yolocl
 python3 -m pytest tests             # skips what is not configured
+(cd build && ctest)                 # C API, two contexts in two threads
+DELINEATECL_LIBRARY=build/libdelineatecl.so.0 PYTHONPATH=python \
+    python3 -m pytest python/tests  # Python module
+build/delineatecl selftest --data data/selftest
 ```
 
 - `tests/cvport_test.py`: the OpenCV ports against `cv2`
@@ -116,5 +172,8 @@ python3 -m pytest tests             # skips what is not configured
 ## Licence
 
 AGPL-3.0, as Delineate-Anything (`LICENSE`). `src/cvport.c` ports OpenCV
-functions and is Apache-2.0; `src/util.c`, the tests and
-`tools/delineatecl-fetch` are released into the public domain (Unlicense).
+functions and is Apache-2.0; `src/util.c`, the tests, the Python module
+(`python/`), `tools/delineatecl-fetch` and `debian/` are released into the
+public domain (Unlicense). The selftest tile is cut from the sample image of
+Delineate-Anything (AGPL-3.0). The model weights are AGPL-3.0 and are not
+distributed here.

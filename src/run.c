@@ -239,11 +239,64 @@ static void apply_groups(id_store *ids, tile_job *j, int *fail)
 /* ------------------------------------------------------------------------
  * The run. */
 
-int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
+/* Features and total of the area field of a layer. */
+static void layer_stats(const char *gpkg, const char *layer, long long *n,
+                        double *area)
+{
+    GDALDatasetH ds =
+        GDALOpenEx(gpkg, GDAL_OF_VECTOR | GDAL_OF_READONLY, NULL, NULL, NULL);
+    OGRLayerH l = ds ? GDALDatasetGetLayerByName(ds, layer) : NULL;
+    OGRFeatureH ft;
+    int af;
+
+    *n = 0;
+    if (area)
+        *area = 0;
+    if (!l) {
+        if (ds)
+            GDALClose(ds);
+        return;
+    }
+    af = OGR_FD_GetFieldIndex(OGR_L_GetLayerDefn(l), "area");
+    OGR_L_ResetReading(l);
+    while ((ft = OGR_L_GetNextFeature(l)) != NULL) {
+        (*n)++;
+        if (area && af >= 0)
+            *area += OGR_F_GetFieldAsDouble(ft, af);
+        OGR_F_Destroy(ft);
+    }
+    GDALClose(ds);
+}
+
+int run_check_options(const delineatecl_options *o, char *err, size_t errlen)
+{
+    if (o->ninputs < 1 || !o->inputs) {
+        set_err(err, errlen, "no input raster");
+        return -1;
+    }
+    if (!o->output) {
+        set_err(err, errlen, "no output GeoPackage");
+        return -1;
+    }
+    if (o->nmodels < 1 || o->nmodels > DELINEATECL_MAX_MODELS || !o->models) {
+        set_err(err, errlen, "give between 1 and %d models",
+                DELINEATECL_MAX_MODELS);
+        return -1;
+    }
+    return 0;
+}
+
+/* GDAL settings of the run, for the calling thread only, restored at the
+ * end so that a host program's own GDAL use is not changed. */
+static const char *const gdal_keys[2] = {"GTIFF_SRS_SOURCE",
+                                         "GDAL_PAM_ENABLED"};
+static const char *const gdal_vals[2] = {"EPSG", "NO"};
+
+int run_pipeline(net *nn, const logger *lg, const delineatecl_options *opt,
+                 delineatecl_run_info *info, char *err, size_t errlen)
 {
     delineatecl_options o = *opt;
     input_set in;
-    net *nn = NULL;
     pool *pl = NULL;
     id_store ids;
     tile_ids hist = {0};
@@ -257,30 +310,27 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
     double t_tiles = 0, t_wait = 0, t_region = 0, t_poly = 0;
     int threads, grid[2], rc = -1, profile;
     long long counter = 2, tiles_done = 0;
+    char *saved[2];
 
     memset(&ids, 0, sizeof(ids));
     memset(&in, 0, sizeof(in));
+    memset(info, 0, sizeof(*info));
     cache.file = -1;
-    g_verbose = o.verbose;
-    profile = o.verbose >= 2 || getenv("DELINEATECL_PROFILE");
+    profile = lg->verbose >= 2 || getenv("DELINEATECL_PROFILE");
     GDALAllRegister();
-    CPLSetConfigOption("GTIFF_SRS_SOURCE", "EPSG");
-    CPLSetConfigOption("GDAL_PAM_ENABLED", "NO");
-    progress_init(&pg, &o, "delineate");
+    for (int i = 0; i < 2; i++) {
+        const char *v = CPLGetThreadLocalConfigOption(gdal_keys[i], NULL);
 
-    if (o.ninputs < 1 || !o.inputs) {
-        set_err(err, errlen, "no input raster");
-        goto done;
+        saved[i] = v ? CPLStrdup(v) : NULL;
+        CPLSetThreadLocalConfigOption(gdal_keys[i], gdal_vals[i]);
     }
-    if (!o.output) {
-        set_err(err, errlen, "no output GeoPackage");
+    progress_init(&pg, &o, lg, "delineate");
+    net_reset_profile(nn);
+
+    if (run_check_options(&o, err, errlen) < 0)
         goto done;
-    }
-    if (o.nmodels < 1 || o.nmodels > DELINEATECL_MAX_MODELS) {
-        set_err(err, errlen, "give between 1 and %d models",
-                DELINEATECL_MAX_MODELS);
+    if (net_load_models(nn, &o, err, errlen) < 0)
         goto done;
-    }
     if (!(o.tile_step > 0 && o.tile_step <= 1)) {
         set_err(err, errlen, "tile_step must be in (0, 1]");
         goto done;
@@ -335,21 +385,27 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
 
     if (input_open(&in, &o, err, errlen) < 0)
         goto done;
-    msg(1, "%d input raster%s, mosaic %dx%d at scale %d (tile %d pixels)", in.n,
-        in.n > 1 ? "s" : "", in.full_w / in.scale, in.full_h / in.scale,
+    info->scale = in.scale;
+    msg(lg, 1, "%d input raster%s, mosaic %dx%d at scale %d (tile %d pixels)",
+        in.n, in.n > 1 ? "s" : "", in.full_w / in.scale, in.full_h / in.scale,
         in.scale, in.tile_size);
     progress_stage(&pg, 0, 0.02);
-    if (input_norm_bounds(&in, &o, &pg, err, errlen) < 0)
-        goto done;
-    msg(1, "normalisation: min %g %g %g, max %g %g %g", in.min[0], in.min[1],
-        in.min[2], in.max[0], in.max[1], in.max[2]);
+    {
+        const double t0 = now_s();
+
+        if (input_norm_bounds(&in, &o, &pg, err, errlen) < 0)
+            goto done;
+        info->t_normalisation = now_s() - t0;
+    }
+    msg(lg, 1, "normalisation: min %g %g %g, max %g %g %g", in.min[0],
+        in.min[1], in.min[2], in.max[0], in.max[1], in.max[2]);
     area_min[0] = o.minimum_area_m2;
     area_min[1] = o.minimum_part_area_m2;
     area_min[2] = o.minimum_hole_area_m2;
     if (o.automatic_area_scale)
         for (int i = 0; i < 3; i++)
             area_min[i] *= in.area_coeff;
-    msg(1, "area scale %g", in.area_coeff);
+    msg(lg, 1, "area scale %g", in.area_coeff);
     if (o.region_width <= 0 || o.region_height <= 0)
         auto_region(&in, &o.region_width, &o.region_height);
     if (o.workers_grid[0] <= 0 || o.workers_grid[1] <= 0)
@@ -362,12 +418,9 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
         o.simplify_resolution[1] =
             o.region_width < 16384 ? o.region_width : 16384;
     }
-    msg(1, "region %dx%d, polygonisation grid %dx%d, %d threads",
+    msg(lg, 1, "region %dx%d, polygonisation grid %dx%d, %d threads",
         o.region_width, o.region_height, grid[0], grid[1], threads);
 
-    nn = net_load(&o, err, errlen);
-    if (!nn)
-        goto done;
     pl = pool_create(threads);
     if (!pl) {
         set_err(err, errlen, "cannot start worker threads");
@@ -377,7 +430,7 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
     if (o.mask) {
         snprintf(lclu, sizeof(lclu), "%s/%s.lclu.tif", temp, stem);
         if (!(o.keep_temp && access(lclu, R_OK) == 0)) {
-            msg(1, "warping the mask %s", o.mask);
+            msg(lg, 1, "warping the mask %s", o.mask);
             if (warp_lclu(o.mask, lclu, &in, err, errlen) < 0)
                 goto done;
         }
@@ -406,6 +459,7 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
             set_err(err, errlen, "out of memory");
             goto done;
         }
+        info->regions = nreg;
         progress_stage(&pg, 0.02, 0.83);
         for (int ry = 0; ry < in.full_h; ry += rr.h)
             for (int rx = 0; rx < in.full_w; rx += rr.w, ri++) {
@@ -586,7 +640,7 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
                         if (GDALRasterIO(GDALGetRasterBand(dd, 1), GF_Write, 0,
                                          0, rr.w, rr.h, rr.inst, rr.w, rr.h,
                                          GDT_Int32, 0, 0) != CE_None)
-                            msg(0, "cannot write %s", p);
+                            msg(lg, 0, "cannot write %s", p);
                         GDALClose(dd);
                     }
                 }
@@ -600,18 +654,24 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
                 t_poly += now_s() - t0;
                 memset(rr.inst, 0, sizeof(int32_t) * rr.w * rr.h);
                 memset(rr.weight, 0, sizeof(float) * rr.w * rr.h);
-                msg(1, "region %d/%d done", ri + 1, nreg);
+                msg(lg, 1, "region %d/%d done", ri + 1, nreg);
             }
         free(rgb);
     }
     cache_free(&cache);
-    msg(1, "%lld tiles delineated in %.1f s", tiles_done, now_s() - t_start);
+    msg(lg, 1, "%lld tiles delineated in %.1f s", tiles_done,
+        now_s() - t_start);
+    info->tiles = tiles_done;
+    info->t_tiles = t_tiles;
+    info->t_network = net_network_seconds(nn);
+    info->t_wait_workers = t_wait;
+    info->t_region = t_region;
+    info->t_polygonisation = t_poly;
     if (profile) {
-        fprintf(stderr,
-                "delineatecl: tiles (read, network, decode) %.2f s, waiting "
-                "for workers %.2f s, id mapping and opening %.2f s, "
-                "polygonisation %.2f s\n",
-                t_tiles, t_wait, t_region, t_poly);
+        prof(lg,
+             "tiles (read, network, decode) %.2f s, waiting for workers "
+             "%.2f s, id mapping and opening %.2f s, polygonisation %.2f s",
+             t_tiles, t_wait, t_region, t_poly);
         net_print_profile(nn);
     }
 
@@ -622,9 +682,9 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
         if (postdelineation_merge(o.output, o.layer_name, area_min[0],
                                   area_min[2], &pg, err, errlen) < 0)
             goto done;
+        info->t_merge = now_s() - t0;
         if (profile)
-            fprintf(stderr, "delineatecl: merge of cut fields %.2f s\n",
-                    now_s() - t0);
+            prof(lg, "merge of cut fields %.2f s", info->t_merge);
     }
     if (!o.keep_temp) {
         if (lclu[0])
@@ -650,17 +710,26 @@ int delineatecl_run(const delineatecl_options *opt, char *err, size_t errlen)
         if (simplify_run(o.output, dst, o.layer_name, in.scale, o.epsilon_scale,
                          o.simplify_resolution, threads, &pg, err, errlen) < 0)
             goto done;
+        info->t_simplification = now_s() - t0;
         if (profile)
-            fprintf(stderr, "delineatecl: simplification %.2f s\n",
-                    now_s() - t0);
+            prof(lg, "simplification %.2f s", info->t_simplification);
+        snprintf(info->simplified, sizeof(info->simplified), "%.4095s", dst);
+        layer_stats(dst, o.layer_name, &info->simplified_fields, NULL);
     }
-    msg(1, "finished in %.1f s", now_s() - t_start);
+    snprintf(info->output, sizeof(info->output), "%.4095s", o.output);
+    layer_stats(o.output, o.layer_name, &info->fields, &info->area_m2);
+    info->mean_area_m2 = info->fields ? info->area_m2 / info->fields : 0;
+    info->t_total = now_s() - t_start;
+    msg(lg, 1, "%lld fields, finished in %.1f s", info->fields, info->t_total);
     rc = 0;
 done:
     progress_end(&pg, rc == 0, rc == 0 ? "done" : err);
+    for (int i = 0; i < 2; i++) {
+        CPLSetThreadLocalConfigOption(gdal_keys[i], saved[i]);
+        CPLFree(saved[i]);
+    }
     cache_free(&cache);
     pool_destroy(pl);
-    net_free(nn);
     ids_free(&ids);
     free(hist.key);
     free(hist.val);

@@ -770,12 +770,12 @@ int delineatecl_simplify(const char *src, const char *dst,
 {
     progress pg;
     delineatecl_options o;
+    const logger lg = {verbose, NULL, NULL};
     int rc;
 
     delineatecl_options_default(&o);
-    g_verbose = verbose;
     GDALAllRegister();
-    progress_init(&pg, &o, "simplify");
+    progress_init(&pg, &o, &lg, "simplify");
     rc = simplify_run(src, dst, layer_name ? layer_name : "fields",
                       superres_scale, epsilon_scale, resolution,
                       threads > 0 ? threads : num_cpus(), &pg, err, errlen);

@@ -22,6 +22,7 @@
 int main(int argc, char **argv)
 {
     delineatecl_options o;
+    const logger lg = {0, NULL, NULL};
     char err[512];
     const char *models[1];
     net *n;
@@ -40,7 +41,7 @@ int main(int argc, char **argv)
     models[0] = argv[a];
     o.models = models;
     o.nmodels = 1;
-    n = net_load(&o, err, sizeof(err));
+    n = net_load(&o, &lg, err, sizeof(err));
     if (!n) {
         fprintf(stderr, "%s\n", err);
         return 1;

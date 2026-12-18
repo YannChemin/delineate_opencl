@@ -1,0 +1,192 @@
+.\" SPDX-License-Identifier: AGPL-3.0-only
+.TH LIBDELINEATECL 3 "December 2026" "delineatecl 0.2.0" "Library Functions Manual"
+.SH NAME
+libdelineatecl \- agricultural field delineation with Delineate-Anything on OpenCL
+.SH SYNOPSIS
+.nf
+.B #include <delineatecl.h>
+.PP
+.BI "int delineatecl_run(const delineatecl_options *" o ", char *" err ", size_t " errlen );
+.PP
+.BI "delineatecl_ctx *delineatecl_ctx_create(const delineatecl_options *" o ,
+.BI "                                        char *" err ", size_t " errlen );
+.BI "int delineatecl_run_ctx(delineatecl_ctx *" ctx ", const delineatecl_options *" o ,
+.BI "                        char *" err ", size_t " errlen );
+.BI "int delineatecl_fields_from_array(delineatecl_ctx *" ctx ", const void *" data ,
+.BI "        int " bands ", int " rows ", int " cols ", delineatecl_dtype " dtype ,
+.BI "        const double " geotransform "[6], const char *" crs_wkt ,
+.BI "        const delineatecl_options *" o ", delineatecl_result **" result ,
+.BI "        char *" err ", size_t " errlen );
+.BI "void delineatecl_ctx_destroy(delineatecl_ctx *" ctx );
+.fi
+.PP
+Link with
+.B \-ldelineatecl
+.RB ( "pkg\-config \-\-libs delineatecl" ,
+or in CMake
+.B find_package(delineatecl)
+and the target
+.BR delineatecl::delineatecl ).
+.SH DESCRIPTION
+.B libdelineatecl
+delineates agricultural fields in georeferenced images with the
+Delineate-Anything instance segmentation models (YOLO11-seg), which run on an
+OpenCL device through libyolocl. Everything around the network is a port of
+the reference pipeline: tiling and normalisation, field composition and
+merging across tiles, land-cover clipping and filtering, polygonisation,
+merging of fields cut by regions, and topology-preserving simplification.
+.SS Options
+.B delineatecl_options_default()
+fills a
+.B delineatecl_options
+with the reference's defaults (see the header for every field).
+.B delineatecl_options_set()
+sets one setting by the key of the reference configuration
+.RB ( minimal_confidence ,
+.BR merge_iou ,
+.BR filter_classes ,
+\&...), and
+.B delineatecl_options_print()
+prints them all. The fields
+.B progress
+and
+.B progress_user
+receive the progress of a run;
+.B log
+and
+.B log_user
+receive the messages up to
+.B verbose
+instead of stderr;
+.B metamonitor
+(default 1) reports progress to a MetaMonitor slot.
+.SS Contexts
+A
+.B delineatecl_ctx
+keeps the OpenCL device and the loaded models across runs.
+.B delineatecl_ctx_create()
+opens the device of
+.I o
+.RB ( device ,
+.BR profile )
+and loads its models, if any; the verbosity and the log function of
+.I o
+belong to the context for its life.
+.B delineatecl_run_ctx()
+delineates
+.B o\->inputs
+into the GeoPackage
+.B o\->output
+(and its simplified copy), reloading the models only when
+.I o
+names others.
+.B delineatecl_ctx_last_run()
+returns a
+.B delineatecl_run_info
+summary of the last call (outputs, field counts and areas, tiles, the time
+of each stage).
+.B delineatecl_ctx_device_name() ,
+.B _platform_name() ,
+.B _profile()
+and
+.B _profile_reason()
+describe the device.
+.B delineatecl_run()
+is a one-shot wrapper.
+.SS In-memory images
+.B delineatecl_fields_from_array()
+delineates an image held in memory: band-sequential samples
+.RI ( bands " x " rows " x " cols ,
+a C-contiguous numpy array of that shape) of one of the
+.B delineatecl_dtype
+types in native byte order, read in place through a GDAL virtual raster and
+never copied. The fields come back in a
+.BR delineatecl_result :
+.B delineatecl_result_count() ,
+.B _polygon_wkb()
+(ISO WKB, little endian),
+.B _id() ,
+.B _bg() ,
+.B _area()
+(square metres), then
+.BR delineatecl_result_free() .
+They are the simplified fields when
+.B o\->simplify
+is set.
+.SS Models and devices
+.B delineatecl_find_model()
+finds a model by name or path in the folders given by
+.BR delineatecl_model_dir() :
+each folder of
+.BR $DELINEATECL_MODEL_PATH ,
+.BR ~/models/delineate ,
+.B $XDG_DATA_HOME/delineatecl/models
+and
+.BR /usr/share/delineatecl/models .
+.B delineatecl_list_devices()
+prints the OpenCL devices.
+.SS Versions
+.B DELINEATECL_ABI_VERSION
+and
+.B delineatecl_abi_version()
+give the binary interface; it changes together with the library's SONAME.
+.B delineatecl_options_size()
+is
+.B sizeof(delineatecl_options)
+in the library, for bindings that mirror the structure.
+.SH RETURN VALUE
+Functions that can fail return a negative value or NULL and write a message
+to
+.IR err .
+The library never exits the process and prints nothing unless asked to.
+.SH THREADS
+The library keeps no global state. Contexts are independent and may run at
+the same time in different threads; one context runs one call at a time.
+A run starts its own worker threads
+.RB ( o\->threads ).
+It sets two GDAL configuration options for its own thread only, and
+restores them.
+.SH EXAMPLE
+.nf
+#include <stdio.h>
+#include <delineatecl.h>
+
+int main(void)
+{
+    char err[1024];
+    const char *in[] = {"scene.tif"}, *models[] = {"small"};
+    delineatecl_options o;
+    delineatecl_ctx *ctx;
+    const delineatecl_run_info *r;
+
+    delineatecl_options_default(&o);
+    o.inputs = in, o.ninputs = 1;
+    o.models = models, o.nmodels = 1;
+    o.output = "fields.gpkg";
+    o.overwrite = 1;
+    if (delineatecl_options_set(&o, "merge_iou", "0.75", err,
+                                sizeof(err)) < 0 ||
+        !(ctx = delineatecl_ctx_create(&o, err, sizeof(err)))) {
+        fprintf(stderr, "%s\en", err);
+        return 1;
+    }
+    if (delineatecl_run_ctx(ctx, &o, err, sizeof(err)) < 0) {
+        fprintf(stderr, "%s\en", err);
+        delineatecl_ctx_destroy(ctx);
+        return 1;
+    }
+    r = delineatecl_ctx_last_run(ctx);
+    printf("%lld fields, %.0f m2, on %s\en", r\->fields, r\->area_m2,
+           delineatecl_ctx_device_name(ctx));
+    delineatecl_ctx_destroy(ctx);
+    return 0;
+}
+.fi
+.PP
+Build it with
+.BR "cc example.c $(pkg\-config \-\-cflags \-\-libs delineatecl)" .
+.SH SEE ALSO
+.BR delineatecl (1),
+.BR delineatecl\-fetch (1)
+.SH LICENSE
+AGPL-3.0, as Delineate-Anything.

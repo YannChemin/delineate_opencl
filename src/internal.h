@@ -26,11 +26,35 @@
 /* ------------------------------------------------------------------------
  * util.c */
 
+/* Internal symbols are hidden (CMake builds with hidden visibility); the
+ * test helpers link a static copy of the library instead. */
+
 void set_err(char *err, size_t errlen, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
-/* Messages on stderr when verbose >= level. */
-void msg(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-extern int g_verbose;
+
+/* Where messages go: a context's verbosity and log function. */
+typedef struct {
+    int verbose;
+    delineatecl_log_fn fn;
+    void *user;
+} logger;
+
+/* A message of the given level, when the verbosity reaches it. */
+void msg(const logger *lg, int level, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+/* Profiling output, asked for with -vv or $DELINEATECL_PROFILE whatever the
+ * verbosity: on stderr, or to the log function as level 2. */
+void prof(const logger *lg, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
+/* A FILE * for functions that print (libyolocl's profile): stderr, or a
+ * memory stream whose lines log_stream_end() sends to the log function. */
+typedef struct {
+    FILE *f;
+    char *buf;
+    size_t len;
+} log_stream;
+FILE *log_stream_begin(const logger *lg, log_stream *ls);
+void log_stream_end(const logger *lg, log_stream *ls, int level);
 double now_s(void);
 int num_cpus(void);
 long long mem_available(void);
@@ -50,16 +74,24 @@ void pool_destroy(pool *p);
  * (https://github.com/YannChemin/MetaMonitor). */
 typedef struct {
     const delineatecl_options *o;
+    const logger *lg;
     double base, span; /* Run fraction covered by the current stage. */
     double last;       /* Wall time of the last MetaMonitor write. */
     char slot[4200];
 } progress;
-void progress_init(progress *pg, const delineatecl_options *o,
+void progress_init(progress *pg, const delineatecl_options *o, const logger *lg,
                    const char *name);
 void progress_stage(progress *pg, double base, double span);
 void progress_report(progress *pg, const char *stage, double frac,
                      const char *detail);
 void progress_end(progress *pg, int ok, const char *detail);
+
+/* ------------------------------------------------------------------------
+ * options.c */
+
+/* The error message for a model that delineatecl_find_model() did not find,
+ * naming the folders, or the .pt checkpoint left unconverted; returns -1. */
+int model_not_found(const char *name, char *err, size_t errlen);
 
 /* ------------------------------------------------------------------------
  * input.c: DataAnalyser, ExecutionPlanner, DataLoaderCached. */
@@ -121,9 +153,27 @@ int cache_tile(const image_cache *c, int x, int y, int size, uint8_t *rgb,
  * detect.c: network on the device, decoding on the host. */
 
 typedef struct net net;
-net *net_load(const delineatecl_options *o, char *err, size_t errlen);
+/* Open the device of o (device, profile) with no model. */
+net *net_open(const delineatecl_options *o, const logger *lg, char *err,
+              size_t errlen);
+/* Load o->models unless they are the ones loaded, and take the detection
+ * settings (conf, iou, max_det) of o. */
+int net_load_models(net *n, const delineatecl_options *o, char *err,
+                    size_t errlen);
+/* net_open then net_load_models. */
+net *net_load(const delineatecl_options *o, const logger *lg, char *err,
+              size_t errlen);
 void net_free(net *n);
 const char *net_device(const net *n);
+const char *net_platform(const net *n);
+const char *net_profile(const net *n);
+const char *net_profile_reason(const net *n);
+int net_num_models(const net *n);
+const char *net_model_path(const net *n, int i);
+/* Per-tile times since the last reset (seconds). */
+double net_network_seconds(const net *n);
+long net_tiles(const net *n);
+void net_reset_profile(net *n);
 void net_print_profile(net *n);
 
 /* Detections of one tile, after NMS, before mask assembly. */
@@ -203,6 +253,14 @@ int region_background(region_raster *rr, const delineatecl_options *o,
                       const char *lclu_path, const double gt[6],
                       const char *wkt, int *middle_offset, char *err,
                       size_t errlen);
+
+/* ------------------------------------------------------------------------
+ * run.c: the pipeline on an open device. */
+
+/* The checks that need no device: inputs, output, models. */
+int run_check_options(const delineatecl_options *o, char *err, size_t errlen);
+int run_pipeline(net *nn, const logger *lg, const delineatecl_options *o,
+                 delineatecl_run_info *info, char *err, size_t errlen);
 
 /* ------------------------------------------------------------------------
  * vector.c: polygonisation, GeoPackage, post-delineation merge. */

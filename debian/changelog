@@ -1,3 +1,27 @@
+delineatecl (0.2.0) unstable; urgency=medium
+
+  * Python 3 module delineatecl (new package python3-delineatecl), through
+    ctypes: run(), fields() on numpy arrays, simplify(), Context.
+  * Contexts that keep the OpenCL device and the models across runs
+    (delineatecl_ctx_*), a run summary (delineatecl_run_info), in-memory
+    input with WKB output (delineatecl_fields_from_array, delineatecl_result),
+    a log callback per context, MetaMonitor reporting that can be turned off,
+    delineatecl_abi_version(). No global state.
+  * Export only the public delineatecl_* functions (-fvisibility=hidden);
+    symbols file for libdelineatecl0.
+  * CMake package configuration (find_package(delineatecl),
+    delineatecl::delineatecl); libdelineatecl(3) manual page.
+  * Models also searched in ~/models/delineate, where delineatecl-fetch now
+    writes; delineatecl-fetch resumes and retries downloads, checks the
+    SHA-256 of the checkpoints, honours DELINEATECL_OFFLINE=1 and reports to
+    MetaMonitor.
+  * delineatecl info [--json], delineatecl selftest (shipped tile and
+    expected fields), --json run summary.
+  * autopkgtest: command, selftest, Python module and a C program built
+    against libdelineatecl-dev, on the CPU through PoCL.
+
+ -- Yann Chemin <MAINTAINER_EMAIL>  Fri, 18 Dec 2026 12:00:00 +0100
+
 delineatecl (0.1.0) unstable; urgency=medium
 
   * Initial release: Delineate-Anything field delineation on OpenCL through

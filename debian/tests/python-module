@@ -1,0 +1,11 @@
+#!/bin/sh
+# Test the installed Python module (python3-delineatecl) against the
+# installed library and selftest data, on the CPU through PoCL.
+# SPDX-License-Identifier: Unlicense
+set -e
+export YOLOCL_DEVICE="${YOLOCL_DEVICE:-pocl}"
+export DELINEATECL_SELFTEST_DIR=/usr/share/delineatecl/selftest
+export DELINEATECL_NO_METAMONITOR=1
+tests="$PWD/python/tests"
+cd "$AUTOPKGTEST_TMP"
+python3 -B -m pytest -q -p no:cacheprovider "$tests"

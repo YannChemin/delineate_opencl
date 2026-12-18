@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Unlicense
+# OpenCL runs on the CPU through PoCL, so the tests need no GPU. The models
+# are not packaged: the tests that need one skip themselves (selftest exits
+# 77) unless DELINEATECL_MODEL_PATH names a folder with
+# DelineateAnything-S.yolocl in the test bed.
+
+Test-Command: delineatecl --version && delineatecl --list-devices
+Depends: delineatecl, pocl-opencl-icd
+Restrictions: allow-stderr, superficial
+
+Test-Command: delineatecl info --json -d pocl | python3 -c "import json, sys; d = json.load(sys.stdin); assert d['device']['profile'] == 'cpu', d"
+Depends: delineatecl, pocl-opencl-icd, python3
+Restrictions: allow-stderr
+
+Test-Command: YOLOCL_DEVICE=pocl delineatecl selftest -d pocl
+Depends: delineatecl, pocl-opencl-icd
+Restrictions: allow-stderr, skippable
+
+Tests: python-module
+Depends: python3-delineatecl, delineatecl, pocl-opencl-icd, python3-pytest, python3-numpy, python3-gdal
+Restrictions: allow-stderr
+
+Test-Command: python3 -c "import delineatecl; print(delineatecl.version(), delineatecl.abi_version())"
+Depends: python3-delineatecl
+Restrictions: allow-stderr, superficial
+
+Tests: c-program
+Depends: libdelineatecl-dev, build-essential, pkgconf
+Restrictions: allow-stderr
+
+Tests: cmake-program
+Depends: libdelineatecl-dev, build-essential, cmake
+Restrictions: allow-stderr

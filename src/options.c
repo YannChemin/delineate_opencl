@@ -21,6 +21,21 @@ const char *delineatecl_version(void)
     return DELINEATECL_VERSION;
 }
 
+int delineatecl_abi_version(void)
+{
+    return DELINEATECL_ABI_VERSION;
+}
+
+size_t delineatecl_options_size(void)
+{
+    return sizeof(delineatecl_options);
+}
+
+void delineatecl_free(void *p)
+{
+    free(p);
+}
+
 void delineatecl_options_default(delineatecl_options *o)
 {
     static const int filter[] = {1, 10, 11, 12, 23}, clip[] = {0, 13, 14};
@@ -62,6 +77,7 @@ void delineatecl_options_default(delineatecl_options *o)
     o->minimum_middleground_field_hole_area_m2 = 5000;
     o->simplify = 1;
     o->epsilon_scale = 2;
+    o->metamonitor = 1;
 }
 
 /* ------------------------------------------------------------------------
@@ -356,43 +372,117 @@ static char *try_dir(const char *dir, const char *stem)
     return access(path, R_OK) == 0 ? strdup(path) : NULL;
 }
 
-char *delineatecl_find_model(const char *name)
+int delineatecl_model_dir(int i, char *buf, size_t len)
 {
-    const char *stems[2] = {name, NULL};
-    char dirs[8][4096];
-    int nd = 0;
     const char *env = getenv("DELINEATECL_MODEL_PATH");
     const char *home = getenv("HOME");
+    const char *xdg = getenv("XDG_DATA_HOME");
+    int k = 0;
 
-    if (strchr(name, '/') || strstr(name, ".yolocl"))
-        return access(name, R_OK) == 0 ? strdup(name) : NULL;
-    for (size_t i = 0; i < sizeof(model_names) / sizeof(model_names[0]); i++)
-        if (!strcmp(name, model_names[i].name))
-            stems[1] = model_names[i].file;
+    if (i < 0 || !buf || !len)
+        return -1;
     if (env) {
         const char *p = env;
 
-        while (*p && nd < 6) {
+        while (*p) {
             const char *e = strchr(p, ':');
             const size_t l = e ? (size_t)(e - p) : strlen(p);
 
-            if (l > 0 && l < sizeof(dirs[0])) {
-                memcpy(dirs[nd], p, l);
-                dirs[nd++][l] = 0;
+            if (l > 0 && k++ == i) {
+                if (l >= len)
+                    return -1;
+                memcpy(buf, p, l);
+                buf[l] = 0;
+                return 0;
             }
             p = e ? e + 1 : p + l;
         }
     }
-    if (home)
-        snprintf(dirs[nd++], sizeof(dirs[0]),
-                 "%s/.local/share/delineatecl/models", home);
-    snprintf(dirs[nd++], sizeof(dirs[0]), "/usr/share/delineatecl/models");
-    for (int d = 0; d < nd; d++)
+    if (home && *home && k++ == i)
+        return snprintf(buf, len, "%s/models/delineate", home) < (int)len ? 0
+                                                                          : -1;
+    if (xdg && *xdg) {
+        if (k++ == i)
+            return snprintf(buf, len, "%s/delineatecl/models", xdg) < (int)len
+                       ? 0
+                       : -1;
+    }
+    else if (home && *home && k++ == i)
+        return snprintf(buf, len, "%s/.local/share/delineatecl/models", home) <
+                       (int)len
+                   ? 0
+                   : -1;
+    if (k++ == i)
+        return snprintf(buf, len, "/usr/share/delineatecl/models") < (int)len
+                   ? 0
+                   : -1;
+    return -1;
+}
+
+/* The two file stems of a model name: the name, and the Delineate-Anything
+ * file name for the short names. */
+static void model_stems(const char *name, const char *stems[2])
+{
+    stems[0] = name;
+    stems[1] = NULL;
+    for (size_t i = 0; i < sizeof(model_names) / sizeof(model_names[0]); i++)
+        if (!strcmp(name, model_names[i].name))
+            stems[1] = model_names[i].file;
+}
+
+char *delineatecl_find_model(const char *name)
+{
+    const char *stems[2];
+    char dir[4096];
+
+    if (!name || !*name)
+        return NULL;
+    if (strchr(name, '/') || strstr(name, ".yolocl"))
+        return access(name, R_OK) == 0 ? strdup(name) : NULL;
+    model_stems(name, stems);
+    for (int d = 0; delineatecl_model_dir(d, dir, sizeof(dir)) == 0; d++)
         for (int s = 0; s < 2; s++) {
             char *r;
 
-            if (stems[s] && (r = try_dir(dirs[d], stems[s])))
+            if (stems[s] && (r = try_dir(dir, stems[s])))
                 return r;
         }
     return NULL;
+}
+
+int model_not_found(const char *name, char *err, size_t errlen)
+{
+    const char *stems[2];
+    char dir[4096], dirs[2048] = "";
+    size_t used = 0;
+
+    model_stems(name, stems);
+    for (int d = 0; delineatecl_model_dir(d, dir, sizeof(dir)) == 0; d++) {
+        int n = snprintf(dirs + used, sizeof(dirs) - used, "%s%s",
+                         d ? ", " : "", dir);
+
+        if (n > 0 && (size_t)n < sizeof(dirs) - used)
+            used += (size_t)n;
+        /* A checkpoint that was never converted. */
+        for (int s = 0; s < 2; s++) {
+            char pt[4200];
+
+            if (!stems[s])
+                continue;
+            snprintf(pt, sizeof(pt), "%s/%s.pt", dir, stems[s]);
+            if (access(pt, R_OK) == 0) {
+                set_err(err, errlen,
+                        "model '%s' not converted: %s exists but no %s.yolocl; "
+                        "run delineatecl-fetch --from %s %s",
+                        name, pt, stems[s], dir, name);
+                return -1;
+            }
+        }
+    }
+    set_err(err, errlen,
+            "model '%s' not found (looked for %s.yolocl%s%s%s in %s); "
+            "delineatecl-fetch installs the models",
+            name, name, stems[1] ? " and " : "", stems[1] ? stems[1] : "",
+            stems[1] ? ".yolocl" : "", dirs);
+    return -1;
 }

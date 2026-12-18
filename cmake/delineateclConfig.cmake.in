@@ -1,0 +1,8 @@
+# CMake package configuration of libdelineatecl:
+#   find_package(delineatecl 0.2 REQUIRED)
+#   target_link_libraries(app PRIVATE delineatecl::delineatecl)
+# SPDX-License-Identifier: Unlicense
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/delineateclTargets.cmake")
+check_required_components(delineatecl)

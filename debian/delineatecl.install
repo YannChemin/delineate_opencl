@@ -1,4 +1,3 @@
 usr/bin/delineatecl
 usr/bin/delineatecl-fetch
-usr/share/man/man1/delineatecl.1
-usr/share/man/man1/delineatecl-fetch.1
+usr/share/delineatecl/selftest/
